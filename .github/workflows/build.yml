@@ -16,9 +16,11 @@ jobs:
 
       - name: Install ESP8266 core
         run: |
-          H="https://"
-          D="esp8266.com"
-          URL="${H}${D}"
+          P1="https:"
+          P2="//arduino."
+          P3="esp8266.com"
+          P4="/stable/package_esp8266com_index.json"
+          URL="${P1}${P2}${P3}${P4}"
           arduino-cli core update-index --additional-urls "$URL"
           arduino-cli core install esp8266:esp8266 --additional-urls "$URL"
 
