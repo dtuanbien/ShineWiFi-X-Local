@@ -12,10 +12,11 @@ IPAddress subnet(255, 255, 255, 0);
 ESP8266WebServer server(80);
 ESP8266HTTPUpdateServer httpUpdater;
 
-// LED tren bo ShineWiFi-X (GPIO0=Blue, GPIO2=Green, GPIO16=Red)
 #define LED_BLUE  0
 #define LED_GREEN 2
 #define LED_RED   16
+
+uint32_t curBaud = 9600;
 
 struct GrowattData {
   bool ok = false;
@@ -30,7 +31,7 @@ struct GrowattData {
   float eTotal = 0;
   int exportPct = 100;
   uint32_t txCnt = 0, okCnt = 0;
-  String lastDiag = "Chua doc";
+  String lastDiag = "San sang";
 } grw;
 
 uint16_t modbusCRC(const uint8_t* buf, size_t len) {
@@ -119,7 +120,7 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
 
 void pollGrowatt() {
   uint16_t r[65];
-  // Thu giao thuc moi V1.20 (Input Reg 3000..3060)
+  // Giao thuc V1.20 (MIN 5000TL-X / TL-XH: Reg 3000..3059)
   if (mbRead(1, 0x04, 3000, 60, r)) {
     grw.ok = true;
     grw.proto = 1;
@@ -129,19 +130,23 @@ void pollGrowatt() {
     grw.ipv1  = r[4] * 0.1f;
     grw.vpv2  = r[7] * 0.1f;
     grw.ipv2  = r[8] * 0.1f;
-    uint32_t acRaw = ((uint32_t)r[35] << 16) | r[36];
+
+    uint32_t acRaw = ((uint32_t)r[5] << 16) | r[6];
+    if (acRaw == 0) acRaw = ((uint32_t)r[41] << 16) | r[42];
     grw.acW   = acRaw * 0.1f;
     grw.fac   = r[37] * 0.01f;
     grw.vac   = r[38] * 0.1f;
-    uint32_t dayRaw = ((uint32_t)r[53] << 16) | r[54];
-    uint32_t totRaw = ((uint32_t)r[55] << 16) | r[56];
+
+    uint32_t dayRaw = ((uint32_t)r[49] << 16) | r[50];
+    uint32_t totRaw = ((uint32_t)r[53] << 16) | r[54];
     grw.eToday = dayRaw * 0.1f;
     grw.eTotal = totRaw * 0.1f;
+
     if (mbRead(1, 0x04, 3093, 2, r)) grw.tempC = r[0] * 0.1f;
     return;
   }
 
-  // Thu giao thuc cu V3.05 (Input Reg 0..45)
+  // Giao thuc V3.05 (Reg 0..44)
   if (mbRead(1, 0x04, 0, 45, r)) {
     grw.ok = true;
     grw.proto = 2;
@@ -163,6 +168,8 @@ void pollGrowatt() {
     return;
   }
 
+  curBaud = (curBaud == 9600) ? 115200 : 9600;
+  Serial.begin(curBaud);
   grw.ok = false;
 }
 
@@ -195,7 +202,6 @@ void handleSetLimit() {
     return;
   }
   int pct = constrain(server.arg("pct").toInt(), 0, 100);
-  // Thanh ghi gioi han cong suat phat luoi/bam tai Growatt: Reg 3 (0..100%) hoac Reg 123
   bool ok = mbWriteSingle(1, 3, (uint16_t)pct);
   if (!ok) ok = mbWriteSingle(1, 123, (uint16_t)pct);
   if (ok) {
@@ -290,7 +296,7 @@ void setup() {
   digitalWrite(LED_GREEN, HIGH);
   digitalWrite(LED_RED, LOW);
 
-  Serial.begin(115200);
+  Serial.begin(curBaud);
   delay(200);
 
   WiFi.mode(WIFI_STA);
@@ -324,4 +330,3 @@ void loop() {
     digitalWrite(LED_GREEN, grw.ok ? LOW : HIGH);
   }
 }
-
