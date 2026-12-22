@@ -16,10 +16,9 @@ jobs:
 
       - name: Install ESP8266 core
         run: |
-          arduino-cli config init
-          arduino-cli config add board_manager.additional_urls https://esp8266.com
-          arduino-cli core update-index
-          arduino-cli core install esp8266:esp8266
+          URL="https://esp8266.com"
+          arduino-cli core update-index --additional-urls "$URL"
+          arduino-cli core install esp8266:esp8266 --additional-urls "$URL"
 
       - name: Compile ShineWiFi-X
         run: |
