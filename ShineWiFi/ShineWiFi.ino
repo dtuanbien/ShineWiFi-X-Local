@@ -134,6 +134,7 @@ void pollGrowatt() {
     uint32_t acRaw = ((uint32_t)r[5] << 16) | r[6];
     if (acRaw == 0) acRaw = ((uint32_t)r[41] << 16) | r[42];
     grw.acW   = acRaw * 0.1f;
+
     grw.fac   = r[37] * 0.01f;
     grw.vac   = r[38] * 0.1f;
 
