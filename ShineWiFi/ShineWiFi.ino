@@ -48,21 +48,7 @@ uint16_t calcCRC(uint8_t *buf, int len) {
 
 void readInverterSN() {
   if (snReadSuccess) return;
-  // Thử đọc SN ở dải thanh ghi đời mới (23..27)
   if (node.readHoldingRegisters(23, 5) == node.ku8MBSuccess) {
-    for (int i = 0; i < 5; i++) {
-      uint16_t reg = node.getResponseBuffer(i);
-      inverterSN[i * 2]     = (reg >> 8) & 0xFF;
-      inverterSN[i * 2 + 1] = reg & 0xFF;
-    }
-    inverterSN[10] = '\0';
-    if (inverterSN[0] >= '0' && inverterSN[0] <= 'Z') {
-      snReadSuccess = true;
-      return;
-    }
-  }
-  // Nếu không có, thử đọc SN ở dải thanh ghi V1 đời cũ (23..27 hoặc 14..18)
-  if (node.readHoldingRegisters(14, 5) == node.ku8MBSuccess) {
     for (int i = 0; i < 5; i++) {
       uint16_t reg = node.getResponseBuffer(i);
       inverterSN[i * 2]     = (reg >> 8) & 0xFF;
@@ -78,7 +64,7 @@ void readInverterSN() {
 void readGrowatt() {
   readInverterSN();
 
-  // Đọc khối 45 thanh ghi đầu tiên (tương thích cả bản V1 và bản mới)
+  // Đọc 45 thanh ghi đầu tiên (chuẩn V1 của Growatt)
   uint8_t res = node.readInputRegisters(0, 45);
   if (res == node.ku8MBSuccess) {
     modbusOkCount++;
@@ -90,18 +76,19 @@ void readGrowatt() {
     pv2Volt = rawRegs[7] * 0.1;
     pv2Curr = rawRegs[8] * 0.1;
 
-    // Kiểm tra vị trí thanh ghi AC tùy theo bản V1 hay V2
+    // Thanh ghi AC bản V1 (Reg 11..14)
     acPower = ((uint32_t)rawRegs[11] << 16 | rawRegs[12]) * 0.1;
+    acFreq  = rawRegs[13] * 0.01;
+    acVolt  = rawRegs[14] * 0.1;
+
+    // Nếu là bản V2 (Reg 35..38)
     if (acPower == 0 && rawRegs[35] > 0) {
       acPower = ((uint32_t)rawRegs[35] << 16 | rawRegs[36]) * 0.1;
       acFreq  = rawRegs[37] * 0.01;
       acVolt  = rawRegs[38] * 0.1;
-    } else {
-      acFreq  = rawRegs[13] * 0.01;
-      acVolt  = rawRegs[14] * 0.1;
     }
 
-    // Đọc sản lượng ngày & tổng (Reg 26..29 cho V1, hoặc Reg 53..56 cho V2)
+    // Sản lượng ngày & tổng (Reg 26..29 cho V1)
     eToday = ((uint32_t)rawRegs[26] << 16 | rawRegs[27]) * 0.1;
     eTotal = ((uint32_t)rawRegs[28] << 16 | rawRegs[29]) * 0.1;
     if (eTotal == 0) {
@@ -111,7 +98,7 @@ void readGrowatt() {
       }
     }
 
-    // Đọc nhiệt độ (Reg 32 cho V1 hoặc Reg 93 cho V2)
+    // Nhiệt độ biến tần (Reg 32 cho V1)
     tempInv = rawRegs[32] * 0.1;
     if (tempInv == 0 || tempInv > 100) {
       if (node.readInputRegisters(93, 1) == node.ku8MBSuccess) {
@@ -217,13 +204,13 @@ void handleRoot() {
 }
 
 void setup() {
-  // Kích hoạt chân điều khiển nguồn/reset cho chip USB-to-Serial trên ShineWiFi-X
-  pinMode(12, OUTPUT); digitalWrite(12, HIGH);
-  pinMode(14, OUTPUT); digitalWrite(14, HIGH);
+  // Kéo GPIO14 xuống LOW để mở khóa chip USB Exar XR21B1411 trên ShineWiFi-X
+  pinMode(14, OUTPUT);
+  digitalWrite(14, LOW);
   delay(200);
 
+  // Dùng UART0 mặc định (GPIO1 TX / GPIO3 RX) - KHÔNG dùng Serial.swap()
   Serial.begin(9600);
-  Serial.swap(); // Chuyển UART sang GPIO13 (RX) và GPIO15 (TX) nối với chip USB
   delay(200);
 
   node.begin(1, Serial);
