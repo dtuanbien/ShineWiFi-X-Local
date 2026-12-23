@@ -12,6 +12,11 @@ char inverterSN[11] = "0000000000";
 
 const char* GROWATT_SERVER = "growatt.com";
 const int   GROWATT_PORT   = 5279;
+
+// Chân điều khiển 3 đèn LED trên bo mạch ShineWiFi-X (LOW = Sáng, HIGH = Tắt)
+#define LED_RED   16 // LED1: Đỏ (Báo lỗi / Mất kết nối)
+#define LED_GREEN 0  // LED2: Xanh lá (Wi-Fi OK / Hoạt động)
+#define LED_BLUE  2  // LED3: Xanh dương (Nháy khi đọc Modbus / Gửi Cloud)
 // ==========================================================
 
 ESP8266WebServer server(80);
@@ -27,6 +32,7 @@ bool snReadSuccess = false;
 bool cloudOnline = false;
 int modbusOkCount = 0;
 int modbusErrCount = 0;
+long currentBaud = 9600;
 
 unsigned long lastPoll = 0, lastCloud = 0;
 uint16_t rawRegs[65];
@@ -64,10 +70,12 @@ void readInverterSN() {
 void readGrowatt() {
   readInverterSN();
 
-  // Đọc 45 thanh ghi đầu tiên (chuẩn V1 của Growatt)
   uint8_t res = node.readInputRegisters(0, 45);
   if (res == node.ku8MBSuccess) {
     modbusOkCount++;
+    digitalWrite(LED_RED, HIGH);  // Tắt đèn đỏ
+    digitalWrite(LED_BLUE, LOW);  // Chớp sáng đèn xanh dương
+
     for (int i = 0; i < 45; i++) rawRegs[i] = node.getResponseBuffer(i);
 
     pvPower = ((uint32_t)rawRegs[1] << 16 | rawRegs[2]) * 0.1;
@@ -76,19 +84,16 @@ void readGrowatt() {
     pv2Volt = rawRegs[7] * 0.1;
     pv2Curr = rawRegs[8] * 0.1;
 
-    // Thanh ghi AC bản V1 (Reg 11..14)
     acPower = ((uint32_t)rawRegs[11] << 16 | rawRegs[12]) * 0.1;
     acFreq  = rawRegs[13] * 0.01;
     acVolt  = rawRegs[14] * 0.1;
 
-    // Nếu là bản V2 (Reg 35..38)
     if (acPower == 0 && rawRegs[35] > 0) {
       acPower = ((uint32_t)rawRegs[35] << 16 | rawRegs[36]) * 0.1;
       acFreq  = rawRegs[37] * 0.01;
       acVolt  = rawRegs[38] * 0.1;
     }
 
-    // Sản lượng ngày & tổng (Reg 26..29 cho V1)
     eToday = ((uint32_t)rawRegs[26] << 16 | rawRegs[27]) * 0.1;
     eTotal = ((uint32_t)rawRegs[28] << 16 | rawRegs[29]) * 0.1;
     if (eTotal == 0) {
@@ -98,15 +103,25 @@ void readGrowatt() {
       }
     }
 
-    // Nhiệt độ biến tần (Reg 32 cho V1)
     tempInv = rawRegs[32] * 0.1;
     if (tempInv == 0 || tempInv > 100) {
       if (node.readInputRegisters(93, 1) == node.ku8MBSuccess) {
         tempInv = node.getResponseBuffer(0) * 0.1;
       }
     }
+
+    delay(60);
+    digitalWrite(LED_BLUE, HIGH); // Tắt đèn xanh dương sau khi chớp
   } else {
     modbusErrCount++;
+    digitalWrite(LED_RED, LOW);   // Sáng đèn đỏ báo lỗi giao tiếp Modbus
+
+    if (modbusOkCount == 0 && modbusErrCount % 3 == 0) {
+      currentBaud = (currentBaud == 9600) ? 115200 : 9600;
+      Serial.end();
+      delay(100);
+      Serial.begin(currentBaud);
+    }
   }
 }
 
@@ -119,6 +134,8 @@ void sendToGrowattCloud() {
       return;
     }
   }
+
+  digitalWrite(LED_BLUE, LOW); // Nháy xanh dương khi đẩy lên Cloud
 
   uint8_t pkt[256];
   int idx = 0;
@@ -146,6 +163,9 @@ void sendToGrowattCloud() {
   } else {
     cloudOnline = false;
   }
+
+  delay(80);
+  digitalWrite(LED_BLUE, HIGH);
 }
 
 void handleApiData() {
@@ -185,7 +205,8 @@ void handleRoot() {
   html += "</style></head><body>";
 
   html += "<div class='box'><b>Growatt ShineWiFi-X</b><div class='sub'>Logger SN: " + String(DATALOGGER_SN) + " | Inv SN: " + String(inverterSN) + "</div>";
-  html += "<div class='sub'>Modbus OK: <b style='color:#4ade80'>" + String(modbusOkCount) + "</b> (Lỗi: " + String(modbusErrCount) + ") | App ShinePhone: <b style='color:" + String(cloudOnline ? "#4ade80'>ĐÃ GỬI" : "#facc15'>ĐANG CHỜ") + "</b></div></div>";
+  html += "<div class='sub'>Modbus OK: <b style='color:#4ade80'>" + String(modbusOkCount) + "</b> (Lỗi: " + String(modbusErrCount) + " | Baud: " + String(currentBaud) + ")</div>";
+  html += "<div class='sub'>App ShinePhone: <b style='color:" + String(cloudOnline ? "#4ade80'>ĐÃ GỬI" : "#facc15'>ĐANG CHỜ") + "</b></div></div>";
 
   html += "<div class='grid'>";
   html += "<div class='box'><div class='sub'>Công suất PV</div><div class='val' style='color:#facc15'>" + String(pvPower, 0) + " W</div><div class='sub'>PV1: " + String(pv1Volt, 1) + "V / " + String(pv1Curr, 1) + "A</div></div>";
@@ -204,13 +225,24 @@ void handleRoot() {
 }
 
 void setup() {
-  // Kéo GPIO14 xuống LOW để mở khóa chip USB Exar XR21B1411 trên ShineWiFi-X
-  pinMode(14, OUTPUT);
-  digitalWrite(14, LOW);
-  delay(200);
+  // Khởi tạo 3 đèn LED trạng thái
+  pinMode(LED_RED, OUTPUT);
+  pinMode(LED_GREEN, OUTPUT);
+  pinMode(LED_BLUE, OUTPUT);
+  digitalWrite(LED_RED, LOW);    // Sáng đỏ khi bắt đầu khởi động
+  digitalWrite(LED_GREEN, HIGH);
+  digitalWrite(LED_BLUE, HIGH);
 
-  // Dùng UART0 mặc định (GPIO1 TX / GPIO3 RX) - KHÔNG dùng Serial.swap()
-  Serial.begin(9600);
+  // Xung reset chip USB Host trên ShineWiFi-X
+  pinMode(12, OUTPUT);
+  pinMode(14, OUTPUT);
+  digitalWrite(12, LOW);
+  digitalWrite(14, LOW);
+  delay(300);
+  digitalWrite(12, HIGH);
+  delay(300);
+
+  Serial.begin(currentBaud);
   delay(200);
 
   node.begin(1, Serial);
@@ -226,6 +258,10 @@ void setup() {
   WiFi.begin(ssid, pass);
 
   while (WiFi.status() != WL_CONNECTED) delay(500);
+
+  // Đã có Wi-Fi: Tắt đèn đỏ, sáng đèn xanh lá
+  digitalWrite(LED_RED, HIGH);
+  digitalWrite(LED_GREEN, LOW);
 
   httpUpdater.setup(&server, "/update");
   server.on("/", handleRoot);
