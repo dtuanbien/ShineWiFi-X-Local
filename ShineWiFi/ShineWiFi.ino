@@ -13,9 +13,9 @@ char inverterSN[11] = "0000000000";
 const char* GROWATT_SERVER = "growatt.com";
 const int   GROWATT_PORT   = 5279;
 
-// Chân điều khiển 3 đèn LED trên bo mạch ShineWiFi-X (LOW = Sáng, HIGH = Tắt)
-#define LED_RED   16 // LED1: Đỏ (Báo lỗi / Mất kết nối)
-#define LED_GREEN 0  // LED2: Xanh lá (Wi-Fi OK / Hoạt động)
+// Đèn LED trên mạch này sáng ở mức CAO (HIGH = Sáng, LOW = Tắt)
+#define LED_RED   16 // LED1: Đỏ (Lỗi / Mất kết nối)
+#define LED_GREEN 0  // LED2: Xanh lá (Wi-Fi OK)
 #define LED_BLUE  2  // LED3: Xanh dương (Nháy khi đọc Modbus / Gửi Cloud)
 // ==========================================================
 
@@ -32,7 +32,7 @@ bool snReadSuccess = false;
 bool cloudOnline = false;
 int modbusOkCount = 0;
 int modbusErrCount = 0;
-long currentBaud = 9600;
+long currentBaud = 115200; // Chuẩn mặc định của chip USB Exar XR21B1411 trên ShineWiFi-X
 
 unsigned long lastPoll = 0, lastCloud = 0;
 uint16_t rawRegs[65];
@@ -73,8 +73,8 @@ void readGrowatt() {
   uint8_t res = node.readInputRegisters(0, 45);
   if (res == node.ku8MBSuccess) {
     modbusOkCount++;
-    digitalWrite(LED_RED, HIGH);  // Tắt đèn đỏ
-    digitalWrite(LED_BLUE, LOW);  // Chớp sáng đèn xanh dương
+    digitalWrite(LED_RED, LOW);    // Tắt đèn đỏ
+    digitalWrite(LED_BLUE, HIGH);  // Chớp sáng đèn xanh dương
 
     for (int i = 0; i < 45; i++) rawRegs[i] = node.getResponseBuffer(i);
 
@@ -111,13 +111,14 @@ void readGrowatt() {
     }
 
     delay(60);
-    digitalWrite(LED_BLUE, HIGH); // Tắt đèn xanh dương sau khi chớp
+    digitalWrite(LED_BLUE, LOW); // Tắt đèn xanh dương sau khi chớp
   } else {
     modbusErrCount++;
-    digitalWrite(LED_RED, LOW);   // Sáng đèn đỏ báo lỗi giao tiếp Modbus
+    digitalWrite(LED_RED, HIGH);  // Sáng đèn đỏ báo lỗi Modbus
 
-    if (modbusOkCount == 0 && modbusErrCount % 3 == 0) {
-      currentBaud = (currentBaud == 9600) ? 115200 : 9600;
+    // Tự động luân phiên thử cả 115200 và 9600 nếu chưa kết nối được
+    if (modbusOkCount == 0 && modbusErrCount % 2 == 0) {
+      currentBaud = (currentBaud == 115200) ? 9600 : 115200;
       Serial.end();
       delay(100);
       Serial.begin(currentBaud);
@@ -135,7 +136,7 @@ void sendToGrowattCloud() {
     }
   }
 
-  digitalWrite(LED_BLUE, LOW); // Nháy xanh dương khi đẩy lên Cloud
+  digitalWrite(LED_BLUE, HIGH);
 
   uint8_t pkt[256];
   int idx = 0;
@@ -165,7 +166,7 @@ void sendToGrowattCloud() {
   }
 
   delay(80);
-  digitalWrite(LED_BLUE, HIGH);
+  digitalWrite(LED_BLUE, LOW);
 }
 
 void handleApiData() {
@@ -225,23 +226,20 @@ void handleRoot() {
 }
 
 void setup() {
-  // Khởi tạo 3 đèn LED trạng thái
+  // Khởi tạo 3 đèn LED (Mức HIGH = Sáng, LOW = Tắt)
   pinMode(LED_RED, OUTPUT);
   pinMode(LED_GREEN, OUTPUT);
   pinMode(LED_BLUE, OUTPUT);
-  digitalWrite(LED_RED, LOW);    // Sáng đỏ khi bắt đầu khởi động
-  digitalWrite(LED_GREEN, HIGH);
-  digitalWrite(LED_BLUE, HIGH);
+  digitalWrite(LED_RED, HIGH);  // Sáng đỏ lúc khởi động
+  digitalWrite(LED_GREEN, LOW);
+  digitalWrite(LED_BLUE, LOW);
 
-  // Xung reset chip USB Host trên ShineWiFi-X
-  pinMode(12, OUTPUT);
+  // QUAN TRỌNG: Đánh thức chip USB Exar XR21B1411 trên ShineWiFi-X bằng mức HIGH ở GPIO14
   pinMode(14, OUTPUT);
-  digitalWrite(12, LOW);
-  digitalWrite(14, LOW);
-  delay(300);
-  digitalWrite(12, HIGH);
-  delay(300);
+  digitalWrite(14, HIGH);
+  delay(200);
 
+  // Mở cổng UART0 mặc định (GPIO1/GPIO3) ở 115200 (chuẩn của chip Exar)
   Serial.begin(currentBaud);
   delay(200);
 
@@ -259,9 +257,9 @@ void setup() {
 
   while (WiFi.status() != WL_CONNECTED) delay(500);
 
-  // Đã có Wi-Fi: Tắt đèn đỏ, sáng đèn xanh lá
-  digitalWrite(LED_RED, HIGH);
-  digitalWrite(LED_GREEN, LOW);
+  // Đã có Wi-Fi: Tắt đèn đỏ, bật sáng đèn xanh lá
+  digitalWrite(LED_RED, LOW);
+  digitalWrite(LED_GREEN, HIGH);
 
   httpUpdater.setup(&server, "/update");
   server.on("/", handleRoot);
