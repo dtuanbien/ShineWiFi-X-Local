@@ -7,9 +7,8 @@
 const char* ssid = "TUAN BIEN";
 const char* pass = "76767676";
 
-// Đã điền sẵn mã SN từ tem ShineWiFi-X của bạn
 const char* DATALOGGER_SN = "XGD4A454YG";
-char inverterSN[11] = "0000000000"; // Sẽ tự động đọc từ máy Growatt
+char inverterSN[11] = "0000000000";
 
 const char* GROWATT_SERVER = "growatt.com";
 const int   GROWATT_PORT   = 5279;
@@ -20,13 +19,14 @@ ESP8266HTTPUpdateServer httpUpdater;
 WiFiClient growattClient;
 ModbusMaster node;
 
-// Biến lưu thông số hoạt động
 float pv1Volt = 0, pv1Curr = 0, pv2Volt = 0, pv2Curr = 0, pvPower = 0;
 float acVolt = 0, acFreq = 0, acPower = 0, tempInv = 0;
 float eToday = 0, eTotal = 0;
 int limitPercent = 100;
 bool snReadSuccess = false;
 bool cloudOnline = false;
+int modbusOkCount = 0;
+int modbusErrCount = 0;
 
 unsigned long lastPoll = 0, lastCloud = 0;
 uint16_t rawRegs[65];
@@ -34,7 +34,6 @@ uint16_t rawRegs[65];
 void preTransmission() {}
 void postTransmission() {}
 
-// Tính CRC16 Modbus chuẩn cho gói tin Growatt Cloud
 uint16_t calcCRC(uint8_t *buf, int len) {
   uint16_t crc = 0xFFFF;
   for (int pos = 0; pos < len; pos++) {
@@ -47,31 +46,43 @@ uint16_t calcCRC(uint8_t *buf, int len) {
   return crc;
 }
 
-// Tự động đọc mã Serial Number của biến tần Growatt (Holding Register 23..27)
 void readInverterSN() {
   if (snReadSuccess) return;
-  uint8_t res = node.readHoldingRegisters(23, 5);
-  if (res == node.ku8MBSuccess) {
+  // Thử đọc SN ở dải thanh ghi đời mới (23..27)
+  if (node.readHoldingRegisters(23, 5) == node.ku8MBSuccess) {
     for (int i = 0; i < 5; i++) {
       uint16_t reg = node.getResponseBuffer(i);
       inverterSN[i * 2]     = (reg >> 8) & 0xFF;
       inverterSN[i * 2 + 1] = reg & 0xFF;
     }
     inverterSN[10] = '\0';
-    // Kiểm tra ký tự hợp lệ
+    if (inverterSN[0] >= '0' && inverterSN[0] <= 'Z') {
+      snReadSuccess = true;
+      return;
+    }
+  }
+  // Nếu không có, thử đọc SN ở dải thanh ghi V1 đời cũ (23..27 hoặc 14..18)
+  if (node.readHoldingRegisters(14, 5) == node.ku8MBSuccess) {
+    for (int i = 0; i < 5; i++) {
+      uint16_t reg = node.getResponseBuffer(i);
+      inverterSN[i * 2]     = (reg >> 8) & 0xFF;
+      inverterSN[i * 2 + 1] = reg & 0xFF;
+    }
+    inverterSN[10] = '\0';
     if (inverterSN[0] >= '0' && inverterSN[0] <= 'Z') {
       snReadSuccess = true;
     }
   }
 }
 
-// Đọc toàn bộ dữ liệu vận hành từ biến tần Growatt
 void readGrowatt() {
   readInverterSN();
 
-  uint8_t res = node.readInputRegisters(0, 60);
+  // Đọc khối 45 thanh ghi đầu tiên (tương thích cả bản V1 và bản mới)
+  uint8_t res = node.readInputRegisters(0, 45);
   if (res == node.ku8MBSuccess) {
-    for (int i = 0; i < 60; i++) rawRegs[i] = node.getResponseBuffer(i);
+    modbusOkCount++;
+    for (int i = 0; i < 45; i++) rawRegs[i] = node.getResponseBuffer(i);
 
     pvPower = ((uint32_t)rawRegs[1] << 16 | rawRegs[2]) * 0.1;
     pv1Volt = rawRegs[3] * 0.1;
@@ -79,23 +90,41 @@ void readGrowatt() {
     pv2Volt = rawRegs[7] * 0.1;
     pv2Curr = rawRegs[8] * 0.1;
 
-    acPower = ((uint32_t)rawRegs[35] << 16 | rawRegs[36]) * 0.1;
-    acFreq  = rawRegs[37] * 0.01;
-    acVolt  = rawRegs[38] * 0.1;
+    // Kiểm tra vị trí thanh ghi AC tùy theo bản V1 hay V2
+    acPower = ((uint32_t)rawRegs[11] << 16 | rawRegs[12]) * 0.1;
+    if (acPower == 0 && rawRegs[35] > 0) {
+      acPower = ((uint32_t)rawRegs[35] << 16 | rawRegs[36]) * 0.1;
+      acFreq  = rawRegs[37] * 0.01;
+      acVolt  = rawRegs[38] * 0.1;
+    } else {
+      acFreq  = rawRegs[13] * 0.01;
+      acVolt  = rawRegs[14] * 0.1;
+    }
 
-    eToday  = ((uint32_t)rawRegs[53] << 16 | rawRegs[54]) * 0.1;
-    eTotal  = ((uint32_t)rawRegs[55] << 16 | rawRegs[56]) * 0.1;
-  }
+    // Đọc sản lượng ngày & tổng (Reg 26..29 cho V1, hoặc Reg 53..56 cho V2)
+    eToday = ((uint32_t)rawRegs[26] << 16 | rawRegs[27]) * 0.1;
+    eTotal = ((uint32_t)rawRegs[28] << 16 | rawRegs[29]) * 0.1;
+    if (eTotal == 0) {
+      if (node.readInputRegisters(53, 4) == node.ku8MBSuccess) {
+        eToday = ((uint32_t)node.getResponseBuffer(0) << 16 | node.getResponseBuffer(1)) * 0.1;
+        eTotal = ((uint32_t)node.getResponseBuffer(2) << 16 | node.getResponseBuffer(3)) * 0.1;
+      }
+    }
 
-  // Đọc thêm nhiệt độ biến tần tại Input Register 93
-  if (node.readInputRegisters(93, 1) == node.ku8MBSuccess) {
-    tempInv = node.getResponseBuffer(0) * 0.1;
+    // Đọc nhiệt độ (Reg 32 cho V1 hoặc Reg 93 cho V2)
+    tempInv = rawRegs[32] * 0.1;
+    if (tempInv == 0 || tempInv > 100) {
+      if (node.readInputRegisters(93, 1) == node.ku8MBSuccess) {
+        tempInv = node.getResponseBuffer(0) * 0.1;
+      }
+    }
+  } else {
+    modbusErrCount++;
   }
 }
 
-// Đóng gói và gửi dữ liệu lên máy chủ Growatt ShinePhone
 void sendToGrowattCloud() {
-  if (!snReadSuccess) return; // Chờ đọc được SN máy mới gửi
+  if (modbusOkCount == 0) return;
 
   if (!growattClient.connected()) {
     if (!growattClient.connect(GROWATT_SERVER, GROWATT_PORT)) {
@@ -106,21 +135,16 @@ void sendToGrowattCloud() {
 
   uint8_t pkt[256];
   int idx = 0;
-  pkt[idx++] = 0x00; pkt[idx++] = 0x01; // Packet ID
-  pkt[idx++] = 0x00; pkt[idx++] = 0x05; // Protocol Version 5
-  pkt[idx++] = 0x00; pkt[idx++] = 0x9B; // Length (155 bytes)
-  pkt[idx++] = 0x01; // Unit ID
-  pkt[idx++] = 0x04; // Function: Data Report
+  pkt[idx++] = 0x00; pkt[idx++] = 0x01;
+  pkt[idx++] = 0x00; pkt[idx++] = 0x05;
+  pkt[idx++] = 0x00; pkt[idx++] = 0x9B;
+  pkt[idx++] = 0x01;
+  pkt[idx++] = 0x04;
 
-  // Ghi Datalogger SN (10 bytes)
   for (int i = 0; i < 10; i++) pkt[idx++] = (i < strlen(DATALOGGER_SN)) ? DATALOGGER_SN[i] : 0x00;
-  // Ghi Inverter SN tự động đọc được (10 bytes)
   for (int i = 0; i < 10; i++) pkt[idx++] = inverterSN[i];
-
-  // 15 bytes đệm mặc định
   for (int i = 0; i < 15; i++) pkt[idx++] = 0x00;
 
-  // Đẩy 60 thanh ghi dữ liệu (120 bytes)
   for (int i = 0; i < 60; i++) {
     pkt[idx++] = (rawRegs[i] >> 8) & 0xFF;
     pkt[idx++] = rawRegs[i] & 0xFF;
@@ -137,16 +161,14 @@ void sendToGrowattCloud() {
   }
 }
 
-// Cổng JSON API cho ESP32 chính (192.168.1.2) hút dữ liệu sang
 void handleApiData() {
   String json = "{";
   json += "\"sn_inv\":\"" + String(inverterSN) + "\",";
   json += "\"cloud\":" + String(cloudOnline ? "true" : "false") + ",";
+  json += "\"modbus_ok\":" + String(modbusOkCount) + ",";
   json += "\"pv_w\":" + String(pvPower, 1) + ",";
   json += "\"pv1_v\":" + String(pv1Volt, 1) + ",";
   json += "\"pv1_a\":" + String(pv1Curr, 1) + ",";
-  json += "\"pv2_v\":" + String(pv2Volt, 1) + ",";
-  json += "\"pv2_a\":" + String(pv2Curr, 1) + ",";
   json += "\"ac_w\":" + String(acPower, 1) + ",";
   json += "\"ac_v\":" + String(acVolt, 1) + ",";
   json += "\"ac_hz\":" + String(acFreq, 2) + ",";
@@ -158,7 +180,6 @@ void handleApiData() {
   server.send(200, "application/json", json);
 }
 
-// Giao diện Web nội bộ trực quan (192.168.1.15)
 void handleRoot() {
   if (server.hasArg("limit")) {
     limitPercent = constrain(server.arg("limit").toInt(), 0, 100);
@@ -177,7 +198,7 @@ void handleRoot() {
   html += "</style></head><body>";
 
   html += "<div class='box'><b>Growatt ShineWiFi-X</b><div class='sub'>Logger SN: " + String(DATALOGGER_SN) + " | Inv SN: " + String(inverterSN) + "</div>";
-  html += "<div class='sub'>App ShinePhone: <b style='color:" + String(cloudOnline ? "#4ade80'>ĐÃ KẾT NỐI" : "#facc15'>ĐANG CHỜ GỬI") + "</b></div></div>";
+  html += "<div class='sub'>Modbus OK: <b style='color:#4ade80'>" + String(modbusOkCount) + "</b> (Lỗi: " + String(modbusErrCount) + ") | App ShinePhone: <b style='color:" + String(cloudOnline ? "#4ade80'>ĐÃ GỬI" : "#facc15'>ĐANG CHỜ") + "</b></div></div>";
 
   html += "<div class='grid'>";
   html += "<div class='box'><div class='sub'>Công suất PV</div><div class='val' style='color:#facc15'>" + String(pvPower, 0) + " W</div><div class='sub'>PV1: " + String(pv1Volt, 1) + "V / " + String(pv1Curr, 1) + "A</div></div>";
@@ -196,7 +217,15 @@ void handleRoot() {
 }
 
 void setup() {
+  // Kích hoạt chân điều khiển nguồn/reset cho chip USB-to-Serial trên ShineWiFi-X
+  pinMode(12, OUTPUT); digitalWrite(12, HIGH);
+  pinMode(14, OUTPUT); digitalWrite(14, HIGH);
+  delay(200);
+
   Serial.begin(9600);
+  Serial.swap(); // Chuyển UART sang GPIO13 (RX) và GPIO15 (TX) nối với chip USB
+  delay(200);
+
   node.begin(1, Serial);
   node.preTransmission(preTransmission);
   node.postTransmission(postTransmission);
@@ -204,19 +233,18 @@ void setup() {
   IPAddress ip(192, 168, 1, 15);
   IPAddress gw(192, 168, 1, 1);
   IPAddress sn(255, 255, 255, 0);
-  IPAddress dns(8, 8, 8, 8); // Cần DNS để phân giải tên miền growatt.com
+  IPAddress dns(8, 8, 8, 8);
   WiFi.mode(WIFI_STA);
   WiFi.config(ip, gw, sn, dns);
   WiFi.begin(ssid, pass);
 
   while (WiFi.status() != WL_CONNECTED) delay(500);
 
-  httpUpdater.setup(&server, "/update"); // Mở cổng nạp OTA tại http://192.168.1
+  httpUpdater.setup(&server, "/update");
   server.on("/", handleRoot);
   server.on("/api/data", handleApiData);
   server.begin();
 
-  // Đọc và gửi ngay lần đầu khi khởi động
   readGrowatt();
   sendToGrowattCloud();
 }
