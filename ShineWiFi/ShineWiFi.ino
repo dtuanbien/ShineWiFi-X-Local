@@ -1,408 +1,236 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266HTTPUpdateServer.h>
+#include <ModbusMaster.h>
 
-const char* WIFI_SSID = "TUAN BIEN";
-const char* WIFI_PASS = "76767676";
+// ================= CẤU HÌNH MẠNG & SERIAL =================
+const char* ssid = "TUAN BIEN";
+const char* pass = "76767676";
+
+// Đã điền sẵn mã SN từ tem ShineWiFi-X của bạn
 const char* DATALOGGER_SN = "XGD4A454YG";
-const float MAX_INVERTER_W = 5000.0;
+char inverterSN[11] = "0000000000"; // Sẽ tự động đọc từ máy Growatt
 
-IPAddress local_IP(192, 168, 1, 15);
-IPAddress gateway(192, 168, 1, 1);
-IPAddress subnet(255, 255, 255, 0);
+const char* GROWATT_SERVER = "growatt.com";
+const int   GROWATT_PORT   = 5279;
+// ==========================================================
 
 ESP8266WebServer server(80);
 ESP8266HTTPUpdateServer httpUpdater;
+WiFiClient growattClient;
+ModbusMaster node;
 
-#define LED_BLUE  0
-#define LED_GREEN 2
-#define LED_RED   16
+// Biến lưu thông số hoạt động
+float pv1Volt = 0, pv1Curr = 0, pv2Volt = 0, pv2Curr = 0, pvPower = 0;
+float acVolt = 0, acFreq = 0, acPower = 0, tempInv = 0;
+float eToday = 0, eTotal = 0;
+int limitPercent = 100;
+bool snReadSuccess = false;
+bool cloudOnline = false;
 
-uint32_t curBaud = 9600;
-uint16_t rawRegs3000[60];
+unsigned long lastPoll = 0, lastCloud = 0;
+uint16_t rawRegs[65];
 
-struct GrowattData {
-  bool ok = false;
-  uint8_t proto = 0;
-  float pvW = 0;
-  float vpv1 = 0, ipv1 = 0;
-  float vpv2 = 0, ipv2 = 0;
-  float acW = 0;
-  float vac = 0, fac = 0;
-  float tempC = 0;
-  float eToday = 0;
-  float eTotal = 0;
-  int exportPct = 100;
-  int exportWatt = 5000;
-  uint32_t txCnt = 0, okCnt = 0;
-  String lastDiag = "San sang";
-  String cloudDiag = "Cho gui Cloud...";
-} grw;
+void preTransmission() {}
+void postTransmission() {}
 
-uint16_t modbusCRC(const uint8_t* buf, size_t len) {
+// Tính CRC16 Modbus chuẩn cho gói tin Growatt Cloud
+uint16_t calcCRC(uint8_t *buf, int len) {
   uint16_t crc = 0xFFFF;
-  for (size_t i = 0; i < len; i++) {
-    crc ^= buf[i];
-    for (int j = 0; j < 8; j++) {
-      if (crc & 1) crc = (crc >> 1) ^ 0xA001;
+  for (int pos = 0; pos < len; pos++) {
+    crc ^= (uint16_t)buf[pos];
+    for (int i = 8; i != 0; i--) {
+      if ((crc & 0x0001) != 0) { crc >>= 1; crc ^= 0xA001; }
       else crc >>= 1;
     }
   }
   return crc;
 }
 
-bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_t* outRegs) {
-  while (Serial.available()) Serial.read();
-  uint8_t req[8];
-  req[0] = id;
-  req[1] = func;
-  req[2] = startReg >> 8;
-  req[3] = startReg & 0xFF;
-  req[4] = count >> 8;
-  req[5] = count & 0xFF;
-  uint16_t crc = modbusCRC(req, 6);
-  req[6] = crc & 0xFF;
-  req[7] = crc >> 8;
-
-  grw.txCnt++;
-  Serial.write(req, 8);
-  Serial.flush();
-
-  uint8_t rx[260];
-  size_t idx = 0;
-  size_t expected = 5 + count * 2;
-  unsigned long t0 = millis();
-  while (millis() - t0 < 450) {
-    while (Serial.available() && idx < sizeof(rx)) {
-      rx[idx++] = Serial.read();
-      t0 = millis();
+// Tự động đọc mã Serial Number của biến tần Growatt (Holding Register 23..27)
+void readInverterSN() {
+  if (snReadSuccess) return;
+  uint8_t res = node.readHoldingRegisters(23, 5);
+  if (res == node.ku8MBSuccess) {
+    for (int i = 0; i < 5; i++) {
+      uint16_t reg = node.getResponseBuffer(i);
+      inverterSN[i * 2]     = (reg >> 8) & 0xFF;
+      inverterSN[i * 2 + 1] = reg & 0xFF;
     }
-    if (idx >= expected) break;
-    delay(2);
+    inverterSN[10] = '\0';
+    // Kiểm tra ký tự hợp lệ
+    if (inverterSN[0] >= '0' && inverterSN[0] <= 'Z') {
+      snReadSuccess = true;
+    }
   }
-  if (idx < expected) return false;
-  if (rx[0] != id || rx[1] != func || rx[2] != count * 2) return false;
-  uint16_t rCrc = rx[expected - 2] | (rx[expected - 1] << 8);
-  if (rCrc != modbusCRC(rx, expected - 2)) return false;
-
-  for (uint16_t i = 0; i < count; i++) {
-    outRegs[i] = (rx[3 + i * 2] << 8) | rx[4 + i * 2];
-  }
-  grw.okCnt++;
-  return true;
 }
 
-bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
-  while (Serial.available()) Serial.read();
-  uint8_t req[8];
-  req[0] = id;
-  req[1] = 0x06;
-  req[2] = reg >> 8;
-  req[3] = reg & 0xFF;
-  req[4] = val >> 8;
-  req[5] = val & 0xFF;
-  uint16_t crc = modbusCRC(req, 6);
-  req[6] = crc & 0xFF;
-  req[7] = crc >> 8;
+// Đọc toàn bộ dữ liệu vận hành từ biến tần Growatt
+void readGrowatt() {
+  readInverterSN();
 
-  Serial.write(req, 8);
-  Serial.flush();
+  uint8_t res = node.readInputRegisters(0, 60);
+  if (res == node.ku8MBSuccess) {
+    for (int i = 0; i < 60; i++) rawRegs[i] = node.getResponseBuffer(i);
 
-  uint8_t rx[16];
-  size_t idx = 0;
-  unsigned long t0 = millis();
-  while (millis() - t0 < 450) {
-    while (Serial.available() && idx < sizeof(rx)) {
-      rx[idx++] = Serial.read();
-    }
-    if (idx >= 8) break;
-    delay(2);
+    pvPower = ((uint32_t)rawRegs[1] << 16 | rawRegs[2]) * 0.1;
+    pv1Volt = rawRegs[3] * 0.1;
+    pv1Curr = rawRegs[4] * 0.1;
+    pv2Volt = rawRegs[7] * 0.1;
+    pv2Curr = rawRegs[8] * 0.1;
+
+    acPower = ((uint32_t)rawRegs[35] << 16 | rawRegs[36]) * 0.1;
+    acFreq  = rawRegs[37] * 0.01;
+    acVolt  = rawRegs[38] * 0.1;
+
+    eToday  = ((uint32_t)rawRegs[53] << 16 | rawRegs[54]) * 0.1;
+    eTotal  = ((uint32_t)rawRegs[55] << 16 | rawRegs[56]) * 0.1;
   }
-  if (idx < 8) return false;
-  uint16_t rCrc = rx[6] | (rx[7] << 8);
-  return (rCrc == modbusCRC(rx, 6) && rx[0] == id && rx[1] == 0x06);
+
+  // Đọc thêm nhiệt độ biến tần tại Input Register 93
+  if (node.readInputRegisters(93, 1) == node.ku8MBSuccess) {
+    tempInv = node.getResponseBuffer(0) * 0.1;
+  }
 }
 
-void pollGrowatt() {
-  uint16_t r[65];
-  uint16_t tReg[2];
+// Đóng gói và gửi dữ liệu lên máy chủ Growatt ShinePhone
+void sendToGrowattCloud() {
+  if (!snReadSuccess) return; // Chờ đọc được SN máy mới gửi
 
-  if (mbRead(1, 0x04, 3000, 60, r)) {
-    memcpy(rawRegs3000, r, 120);
-    grw.ok = true;
-    grw.proto = 1;
-    uint32_t pvRaw = ((uint32_t)r[1] << 16) | r[2];
-    grw.pvW   = pvRaw * 0.1f;
-    grw.vpv1  = r[3] * 0.1f;
-    grw.ipv1  = r[4] * 0.1f;
-    grw.vpv2  = r[7] * 0.1f;
-    grw.ipv2  = r[8] * 0.1f;
-
-    uint32_t acRaw = ((uint32_t)r[5] << 16) | r[6];
-    if (acRaw == 0) acRaw = ((uint32_t)r[35] << 16) | r[36];
-    grw.acW   = acRaw * 0.1f;
-
-    grw.fac   = (r[37] > 0 ? r[37] : r[25]) * 0.01f;
-    grw.vac   = r[38] * 0.1f;
-
-    uint32_t dayRaw = ((uint32_t)r[49] << 16) | r[50];
-    uint32_t totRaw = ((uint32_t)r[53] << 16) | r[54];
-    grw.eToday = dayRaw * 0.1f;
-    grw.eTotal = totRaw * 0.1f;
-
-    if (mbRead(1, 0x04, 3093, 2, tReg)) {
-      grw.tempC = tReg[0] * 0.1f;
+  if (!growattClient.connected()) {
+    if (!growattClient.connect(GROWATT_SERVER, GROWATT_PORT)) {
+      cloudOnline = false;
+      return;
     }
-    return;
   }
 
-  if (mbRead(1, 0x04, 0, 45, r)) {
-    grw.ok = true;
-    grw.proto = 2;
-    uint32_t pvRaw = ((uint32_t)r[1] << 16) | r[2];
-    grw.pvW   = pvRaw * 0.1f;
-    grw.vpv1  = r[3] * 0.1f;
-    grw.ipv1  = r[4] * 0.1f;
-    grw.vpv2  = r[7] * 0.1f;
-    grw.ipv2  = r[8] * 0.1f;
-    uint32_t acRaw = ((uint32_t)r[11] << 16) | r[12];
-    grw.acW   = acRaw * 0.1f;
-    grw.fac   = r[13] * 0.01f;
-    grw.vac   = r[14] * 0.1f;
-    uint32_t dayRaw = ((uint32_t)r[26] << 16) | r[27];
-    uint32_t totRaw = ((uint32_t)r[28] << 16) | r[29];
-    grw.eToday = dayRaw * 0.1f;
-    grw.eTotal = totRaw * 0.1f;
-    grw.tempC  = r[32] * 0.1f;
-    return;
-  }
+  uint8_t pkt[256];
+  int idx = 0;
+  pkt[idx++] = 0x00; pkt[idx++] = 0x01; // Packet ID
+  pkt[idx++] = 0x00; pkt[idx++] = 0x05; // Protocol Version 5
+  pkt[idx++] = 0x00; pkt[idx++] = 0x9B; // Length (155 bytes)
+  pkt[idx++] = 0x01; // Unit ID
+  pkt[idx++] = 0x04; // Function: Data Report
 
-  curBaud = (curBaud == 9600) ? 115200 : 9600;
-  Serial.begin(curBaud);
-  grw.ok = false;
-}
+  // Ghi Datalogger SN (10 bytes)
+  for (int i = 0; i < 10; i++) pkt[idx++] = (i < strlen(DATALOGGER_SN)) ? DATALOGGER_SN[i] : 0x00;
+  // Ghi Inverter SN tự động đọc được (10 bytes)
+  for (int i = 0; i < 10; i++) pkt[idx++] = inverterSN[i];
 
-void pushToGrowattApp() {
-  if (WiFi.status() != WL_CONNECTED || !grw.ok) return;
+  // 15 bytes đệm mặc định
+  for (int i = 0; i < 15; i++) pkt[idx++] = 0x00;
 
-  WiFiClient client;
-  client.setTimeout(3000);
-  if (!client.connect("growatt.com", 5279)) {
-    grw.cloudDiag = "Cloud: Loi ket noi server";
-    return;
-  }
-
-  uint8_t pkt[220];
-  memset(pkt, 0, sizeof(pkt));
-  
-  pkt[0] = 0x00; pkt[1] = 0x01;
-  pkt[2] = 0x00; pkt[3] = 0x05;
-  uint16_t payloadLen = 10 + 10 + 120;
-  pkt[4] = (payloadLen + 2) >> 8;
-  pkt[5] = (payloadLen + 2) & 0xFF;
-  pkt[6] = 0x01;
-  pkt[7] = 0x04;
-
-  memcpy(pkt + 8, DATALOGGER_SN, 10);
-  memcpy(pkt + 18, "MIN5000TLX", 10);
-
+  // Đẩy 60 thanh ghi dữ liệu (120 bytes)
   for (int i = 0; i < 60; i++) {
-    pkt[28 + i * 2] = rawRegs3000[i] >> 8;
-    pkt[29 + i * 2] = rawRegs3000[i] & 0xFF;
+    pkt[idx++] = (rawRegs[i] >> 8) & 0xFF;
+    pkt[idx++] = rawRegs[i] & 0xFF;
   }
 
-  size_t bodyLen = 28 + 120;
-  uint16_t crc = modbusCRC(pkt, bodyLen);
-  pkt[bodyLen] = crc & 0xFF;
-  pkt[bodyLen + 1] = crc >> 8;
+  uint16_t crc = calcCRC(pkt, idx);
+  pkt[idx++] = crc & 0xFF;
+  pkt[idx++] = (crc >> 8) & 0xFF;
 
-  client.write(pkt, bodyLen + 2);
-  client.flush();
-  delay(200);
-  client.stop();
-  grw.cloudDiag = "Cloud: Da gui len App OK";
-}
-
-void handleStatus() {
-  String j = "{";
-  j += "\"ok\":" + String(grw.ok ? "true" : "false") + ",";
-  j += "\"proto\":" + String(grw.proto) + ",";
-  j += "\"pvW\":" + String(grw.pvW, 1) + ",";
-  j += "\"vpv1\":" + String(grw.vpv1, 1) + ",";
-  j += "\"ipv1\":" + String(grw.ipv1, 1) + ",";
-  j += "\"vpv2\":" + String(grw.vpv2, 1) + ",";
-  j += "\"ipv2\":" + String(grw.ipv2, 1) + ",";
-  j += "\"acW\":" + String(grw.acW, 1) + ",";
-  j += "\"vac\":" + String(grw.vac, 1) + ",";
-  j += "\"fac\":" + String(grw.fac, 2) + ",";
-  j += "\"tempC\":" + String(grw.tempC, 1) + ",";
-  j += "\"eToday\":" + String(grw.eToday, 1) + ",";
-  j += "\"eTotal\":" + String(grw.eTotal, 1) + ",";
-  j += "\"exportPct\":" + String(grw.exportPct) + ",";
-  j += "\"exportWatt\":" + String(grw.exportWatt) + ",";
-  j += "\"tx\":" + String(grw.txCnt) + ",";
-  j += "\"rxOk\":" + String(grw.okCnt) + ",";
-  j += "\"diag\":\"" + grw.lastDiag + "\",";
-  j += "\"cloud\":\"" + grw.cloudDiag + "\"";
-  j += "}";
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send(200, "application/json", j);
-}
-
-void handleSetLimit() {
-  int pct = 100;
-  int watt = 5000;
-  if (server.hasArg("w")) {
-    watt = constrain(server.arg("w").toInt(), 0, (int)MAX_INVERTER_W);
-    pct = round((watt / MAX_INVERTER_W) * 100.0f);
-  } else if (server.hasArg("pct")) {
-    pct = constrain(server.arg("pct").toInt(), 0, 100);
-    watt = (int)((pct / 100.0f) * MAX_INVERTER_W);
+  if (growattClient.write(pkt, idx) > 0) {
+    cloudOnline = true;
   } else {
-    server.send(400, "text/plain", "Thieu tham so");
-    return;
-  }
-
-  bool ok = mbWriteSingle(1, 3, (uint16_t)pct);
-  if (!ok) ok = mbWriteSingle(1, 123, (uint16_t)pct);
-  if (ok) {
-    grw.exportPct = pct;
-    grw.exportWatt = watt;
-    grw.lastDiag = "Da dat gioi han: " + String(watt) + "W (" + String(pct) + "%)";
-    server.send(200, "text/plain", "OK");
-  } else {
-    grw.lastDiag = "Loi ghi gioi han phat";
-    server.send(500, "text/plain", "FAIL");
+    cloudOnline = false;
   }
 }
 
-void handleReg() {
-  uint8_t func = server.hasArg("f") ? server.arg("f").toInt() : 3;
-  uint16_t reg = (uint16_t)strtol(server.arg("r").c_str(), NULL, 0);
-  if (func == 6) {
-    uint16_t val = (uint16_t)strtol(server.arg("v").c_str(), NULL, 0);
-    bool ok = mbWriteSingle(1, reg, val);
-    grw.lastDiag = ok ? ("Ghi OK Reg " + String(reg) + " = " + String(val)) : ("Ghi LOI Reg " + String(reg));
-  } else {
-    uint16_t val = 0;
-    bool ok = mbRead(1, func, reg, 1, &val);
-    grw.lastDiag = ok ? ("Doc Reg " + String(reg) + " [0x0" + String(func) + "] = " + String(val)) : ("Doc LOI Reg " + String(reg));
-  }
-  server.send(200, "text/plain", grw.lastDiag);
+// Cổng JSON API cho ESP32 chính (192.168.1.2) hút dữ liệu sang
+void handleApiData() {
+  String json = "{";
+  json += "\"sn_inv\":\"" + String(inverterSN) + "\",";
+  json += "\"cloud\":" + String(cloudOnline ? "true" : "false") + ",";
+  json += "\"pv_w\":" + String(pvPower, 1) + ",";
+  json += "\"pv1_v\":" + String(pv1Volt, 1) + ",";
+  json += "\"pv1_a\":" + String(pv1Curr, 1) + ",";
+  json += "\"pv2_v\":" + String(pv2Volt, 1) + ",";
+  json += "\"pv2_a\":" + String(pv2Curr, 1) + ",";
+  json += "\"ac_w\":" + String(acPower, 1) + ",";
+  json += "\"ac_v\":" + String(acVolt, 1) + ",";
+  json += "\"ac_hz\":" + String(acFreq, 2) + ",";
+  json += "\"temp\":" + String(tempInv, 1) + ",";
+  json += "\"today_kwh\":" + String(eToday, 1) + ",";
+  json += "\"total_kwh\":" + String(eTotal, 1) + ",";
+  json += "\"limit\":" + String(limitPercent);
+  json += "}";
+  server.send(200, "application/json", json);
 }
 
-void handleRoot();
+// Giao diện Web nội bộ trực quan (192.168.1.15)
+void handleRoot() {
+  if (server.hasArg("limit")) {
+    limitPercent = constrain(server.arg("limit").toInt(), 0, 100);
+    node.writeSingleRegister(3, limitPercent);
+  }
 
-unsigned long lastPoll = 0;
-unsigned long lastCloud = 0;
+  String html = "<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>";
+  html += "<title>Growatt Monitor</title><style>";
+  html += "body{background:#0b1120;color:#f8fafc;font-family:sans-serif;margin:0;padding:16px}";
+  html += ".box{background:#1e293b;border-radius:12px;padding:16px;margin-bottom:12px;border:1px solid #334155}";
+  html += ".grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}";
+  html += ".val{font-size:24px;font-weight:bold;color:#38bdf8;margin:4px 0}";
+  html += ".sub{font-size:12px;color:#94a3b8}";
+  html += "input[type=range]{width:100%;margin:10px 0}";
+  html += "button{background:#0284c7;color:#fff;border:none;padding:10px 16px;border-radius:8px;width:100%;font-weight:bold;font-size:15px}";
+  html += "</style></head><body>";
+
+  html += "<div class='box'><b>Growatt ShineWiFi-X</b><div class='sub'>Logger SN: " + String(DATALOGGER_SN) + " | Inv SN: " + String(inverterSN) + "</div>";
+  html += "<div class='sub'>App ShinePhone: <b style='color:" + String(cloudOnline ? "#4ade80'>ĐÃ KẾT NỐI" : "#facc15'>ĐANG CHỜ GỬI") + "</b></div></div>";
+
+  html += "<div class='grid'>";
+  html += "<div class='box'><div class='sub'>Công suất PV</div><div class='val' style='color:#facc15'>" + String(pvPower, 0) + " W</div><div class='sub'>PV1: " + String(pv1Volt, 1) + "V / " + String(pv1Curr, 1) + "A</div></div>";
+  html += "<div class='box'><div class='sub'>Công suất AC phát</div><div class='val' style='color:#4ade80'>" + String(acPower, 0) + " W</div><div class='sub'>" + String(acVolt, 1) + "V • " + String(acFreq, 1) + "Hz • " + String(tempInv, 1) + "°C</div></div>";
+  html += "<div class='box'><div class='sub'>Hôm nay</div><div class='val'>" + String(eToday, 1) + " kWh</div></div>";
+  html += "<div class='box'><div class='sub'>Tổng sản lượng</div><div class='val'>" + String(eTotal, 1) + " kWh</div></div>";
+  html += "</div>";
+
+  html += "<div class='box'><form method='GET'><div>Giới hạn công suất phát: <b id='lbl'>" + String(limitPercent) + "%</b></div>";
+  html += "<input type='range' name='limit' min='0' max='100' value='" + String(limitPercent) + "' oninput=\"document.getElementById('lbl').innerText=this.value+'%'\">";
+  html += "<button type='submit'>Gửi mức giới hạn xuống Growatt</button></form></div>";
+
+  html += "<div style='text-align:center'><a href='/update' style='color:#64748b;font-size:13px'>Cập nhật Firmware (OTA)</a></div>";
+  html += "</body></html>";
+  server.send(200, "text/html", html);
+}
 
 void setup() {
-  pinMode(LED_BLUE, OUTPUT);
-  pinMode(LED_GREEN, OUTPUT);
-  pinMode(LED_RED, OUTPUT);
-  digitalWrite(LED_BLUE, HIGH);
-  digitalWrite(LED_GREEN, HIGH);
-  digitalWrite(LED_RED, LOW);
+  Serial.begin(9600);
+  node.begin(1, Serial);
+  node.preTransmission(preTransmission);
+  node.postTransmission(postTransmission);
 
-  Serial.begin(curBaud);
-  delay(200);
-
+  IPAddress ip(192, 168, 1, 15);
+  IPAddress gw(192, 168, 1, 1);
+  IPAddress sn(255, 255, 255, 0);
+  IPAddress dns(8, 8, 8, 8); // Cần DNS để phân giải tên miền growatt.com
   WiFi.mode(WIFI_STA);
-  WiFi.config(local_IP, gateway, subnet);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.config(ip, gw, sn, dns);
+  WiFi.begin(ssid, pass);
 
-  unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
-    digitalWrite(LED_BLUE, !digitalRead(LED_BLUE));
-    delay(250);
-  }
+  while (WiFi.status() != WL_CONNECTED) delay(500);
 
-  if (WiFi.status() == WL_CONNECTED) {
-    digitalWrite(LED_RED, HIGH);
-    digitalWrite(LED_BLUE, LOW);
-  }
-
-  httpUpdater.setup(&server, "/update");
+  httpUpdater.setup(&server, "/update"); // Mở cổng nạp OTA tại http://192.168.1
   server.on("/", handleRoot);
-  server.on("/api/status", handleStatus);
-  server.on("/api/limit", handleSetLimit);
-  server.on("/api/reg", handleReg);
+  server.on("/api/data", handleApiData);
   server.begin();
+
+  // Đọc và gửi ngay lần đầu khi khởi động
+  readGrowatt();
+  sendToGrowattCloud();
 }
 
 void loop() {
   server.handleClient();
-  if (millis() - lastPoll >= 2000) {
+
+  if (millis() - lastPoll > 3000) {
     lastPoll = millis();
-    pollGrowatt();
-    digitalWrite(LED_GREEN, grw.ok ? LOW : HIGH);
+    readGrowatt();
   }
-  if (millis() - lastCloud >= 60000) {
+
+  if (millis() - lastCloud > 60000) {
     lastCloud = millis();
-    pushToGrowattApp();
+    sendToGrowattCloud();
   }
-}
-
-const char INDEX_HTML[] PROGMEM = R"=====(
-<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Growatt ShineWiFi-X Local</title>
-<style>
-body{margin:0;background:#0b1120;color:#f1f5f9;font-family:system-ui,sans-serif;padding:12px}
-.card{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:14px;margin-bottom:12px}
-.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
-.box{background:#0f172a;padding:10px;border-radius:10px;border:1px solid #1e293b}
-.lbl{font-size:12px;color:#94a3b8}.val{font-size:20px;font-weight:700;margin-top:4px;color:#38bdf8}
-input,select,button{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#fff;font-size:14px;margin-top:6px}
-button{background:#2563eb;border:none;font-weight:700;cursor:pointer}
-</style></head><body>
-<div class="card row"><div><b>Growatt ShineWiFi-X</b><div style="font-size:12px;color:#94a3b8">SN: XGD4A454YG · IP: 192.168.1.15</div></div><div id="st" style="font-weight:700;color:#22c55e">DANG KET NOI...</div></div>
-<div class="card">
-  <div class="grid">
-    <div class="box"><div class="lbl">Công suất PV</div><div class="val" id="pvW" style="color:#facc15">0 W</div><div class="lbl" id="pvSub">PV1: -- | PV2: --</div></div>
-    <div class="box"><div class="lbl">Công suất AC phát</div><div class="val" id="acW" style="color:#4ade80">0 W</div><div class="lbl" id="acSub">-- V · -- Hz</div></div>
-    <div class="box"><div class="lbl">Hôm nay</div><div class="val" id="eDay">0.0 kWh</div></div>
-    <div class="box"><div class="lbl">Tổng sản lượng</div><div class="val" id="eTot">0.0 kWh</div></div>
-  </div>
-</div>
-<div class="card">
-  <div style="font-weight:700;margin-bottom:4px">Giới hạn công suất phát (0 - 5000 W)</div>
-  <div class="lbl">Đang đặt: <b id="curLim" style="color:#fbbf24">5000 W (100%)</b></div>
-  <input type="number" id="wattIn" min="0" max="5000" step="50" placeholder="Nhập số Watt (VD: 2500)">
-  <button onclick="setLim()">Gửi mức công suất xuống Growatt</button>
-</div>
-<div class="card">
-  <div style="font-weight:700;margin-bottom:6px">Đọc / Ghi Thanh ghi Modbus Growatt</div>
-  <div class="grid">
-    <div><label class="lbl">Chức năng</label><select id="fn"><option value="3">0x03 - Đọc Holding</option><option value="4">0x04 - Đọc Input</option><option value="6">0x06 - Ghi 1 thanh ghi</option></select></div>
-    <div><label class="lbl">Địa chỉ Reg (Dec/Hex)</label><input id="rg" value="3"></div>
-  </div>
-  <label class="lbl" style="display:block;margin-top:8px">Giá trị ghi (nếu chọn 0x06)</label><input id="vl" value="100">
-  <button style="background:#0ea5e9;margin-top:10px" onclick="doReg()">Thực hiện lệnh thanh ghi</button>
-  <div id="diag" style="font-size:12px;color:#fbbf24;margin-top:8px">Sẵn sàng</div>
-  <div id="cloudSt" style="font-size:12px;color:#34d399;margin-top:4px">Cho gui Cloud...</div>
-</div>
-<div class="card"><a href="/update" style="display:block;text-align:center;color:#38bdf8;text-decoration:none;font-weight:700">Cập nhật Firmware OTA (.bin)</a></div>
-<script>
-function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{
-  document.getElementById('st').innerText=d.ok?('ONLINE (V'+d.proto+')'):'MAT KET NOI';
-  document.getElementById('st').style.color=d.ok?'#22c55e':'#ef4444';
-  document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';
-  document.getElementById('pvSub').innerText='PV1:'+d.vpv1+'V/'+d.ipv1+'A · PV2:'+d.vpv2+'V/'+d.ipv2+'A';
-  document.getElementById('acW').innerText=Math.round(d.acW)+' W';
-  document.getElementById('acSub').innerText=d.vac+'V · '+d.fac+'Hz · '+d.tempC+'°C';
-  document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';
-  document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';
-  document.getElementById('curLim').innerText=d.exportWatt+' W ('+d.exportPct+'%)';
-  document.getElementById('diag').innerText=d.diag+' (TX:'+d.tx+' OK:'+d.rxOk+')';
-  document.getElementById('cloudSt').innerText=d.cloud;
-});}
-function setLim(){let w=document.getElementById('wattIn').value;if(w!=='')fetch('/api/limit?w='+w).then(()=>upd());}
-function doReg(){let f=document.getElementById('fn').value,r=encodeURIComponent(document.getElementById('rg').value),v=encodeURIComponent(document.getElementById('vl').value);fetch('/api/reg?f='+f+'&r='+r+'&v='+v).then(()=>upd());}
-setInterval(upd,2000);upd();
-</script></body></html>
-)=====";
-
-void handleRoot() {
-  server.send_P(200, "text/html", INDEX_HTML);
 }
