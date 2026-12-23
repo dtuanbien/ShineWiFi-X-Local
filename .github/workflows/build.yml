@@ -1,36 +1,36 @@
-name: Build ShineWiFi-X
-
-on:
-  push:
-  workflow_dispatch:
+name: Build ShineWiFi-X Firmware
+on: [push]
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Arduino CLI
-        uses: arduino/setup-arduino-cli@v2
-
-      - name: Install ESP8266 core
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install PlatformIO
+        run: pip install -U platformio
+      - name: Create platformio.ini
         run: |
-          P1="https:"
-          P2="//arduino."
-          P3="esp8266.com"
-          P4="/stable/package_esp8266com_index.json"
-          URL="${P1}${P2}${P3}${P4}"
-          arduino-cli core update-index --additional-urls "$URL"
-          arduino-cli core install esp8266:esp8266 --additional-urls "$URL"
+          cat << 'EOF' > platformio.ini
+          [platformio]
+          src_dir = ShineWiFi
 
-      - name: Compile ShineWiFi-X
-        run: |
-          mkdir -p build
-          arduino-cli compile --fqbn esp8266:esp8266:generic:eesz=4M1M,xtal=80 --output-dir build ShineWiFi
-
-      - name: Upload firmware.bin
+          [env:esp8266]
+          platform = espressif8266
+          board = esp01_1m
+          framework = arduino
+          board_build.flash_mode = dout
+          board_build.ldscript = eagle.flash.1m64.ld
+          lib_deps =
+            4-20ma/ModbusMaster @ ^2.0.1
+          EOF
+      - name: Compile Firmware (.bin)
+        run: pio run
+      - name: Upload .bin Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ShineWiFi-X-Firmware
-          path: build/*.bin
+          name: ShineWiFiX_MIN5000_OTA
+          path: .pio/build/esp8266/firmware.bin
