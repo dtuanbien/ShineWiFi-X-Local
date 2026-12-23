@@ -19,7 +19,7 @@ ESP8266HTTPUpdateServer httpUpdater;
 #define LED_RED   16
 
 uint32_t curBaud = 9600;
-uint16_t* rawRegs3000 = NULL;
+uint16_t rawRegs3000[60];
 
 struct GrowattData {
   bool ok = false;
@@ -42,7 +42,7 @@ struct GrowattData {
 uint16_t modbusCRC(const uint8_t* buf, size_t len) {
   uint16_t crc = 0xFFFF;
   for (size_t i = 0; i < len; i++) {
-    crc ^= *(buf + i);
+    crc ^= buf[i];
     for (int j = 0; j < 8; j++) {
       if (crc & 1) crc = (crc >> 1) ^ 0xA001;
       else crc >>= 1;
@@ -86,7 +86,7 @@ bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_
   if (rCrc != modbusCRC(rx, expected - 2)) return false;
 
   for (uint16_t i = 0; i < count; i++) {
-    *(outRegs + i) = (rx[3 + i * 2] << 8) | rx[4 + i * 2];
+    outRegs[i] = (rx[3 + i * 2] << 8) | rx[4 + i * 2];
   }
   grw.okCnt++;
   return true;
@@ -127,9 +127,8 @@ void pollGrowatt() {
   uint16_t r[65];
   uint16_t tReg[2];
 
-  // Giao thuc V1.20 (MIN 5000TL-X: Reg 3000..3059)
   if (mbRead(1, 0x04, 3000, 60, r)) {
-    if (rawRegs3000 != NULL) memcpy(rawRegs3000, r, 120);
+    memcpy(rawRegs3000, r, 120);
     grw.ok = true;
     grw.proto = 1;
     uint32_t pvRaw = ((uint32_t)r[1] << 16) | r[2];
@@ -157,7 +156,6 @@ void pollGrowatt() {
     return;
   }
 
-  // Giao thuc V3.05 (Reg 0..44)
   if (mbRead(1, 0x04, 0, 45, r)) {
     grw.ok = true;
     grw.proto = 2;
@@ -185,7 +183,7 @@ void pollGrowatt() {
 }
 
 void pushToGrowattApp() {
-  if (WiFi.status() != WL_CONNECTED || !grw.ok || rawRegs3000 == NULL) return;
+  if (WiFi.status() != WL_CONNECTED || !grw.ok) return;
 
   WiFiClient client;
   client.setTimeout(3000);
@@ -209,9 +207,8 @@ void pushToGrowattApp() {
   memcpy(pkt + 18, "MIN5000TLX", 10);
 
   for (int i = 0; i < 60; i++) {
-    uint16_t val = *(rawRegs3000 + i);
-    pkt[28 + i * 2] = val >> 8;
-    pkt[29 + i * 2] = val & 0xFF;
+    pkt[28 + i * 2] = rawRegs3000[i] >> 8;
+    pkt[29 + i * 2] = rawRegs3000[i] & 0xFF;
   }
 
   size_t bodyLen = 28 + 120;
@@ -294,8 +291,60 @@ void handleReg() {
   server.send(200, "text/plain", grw.lastDiag);
 }
 
-void handleRoot() {
-  String h = R"rawliteral(<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+void handleRoot();
+
+unsigned long lastPoll = 0;
+unsigned long lastCloud = 0;
+
+void setup() {
+  pinMode(LED_BLUE, OUTPUT);
+  pinMode(LED_GREEN, OUTPUT);
+  pinMode(LED_RED, OUTPUT);
+  digitalWrite(LED_BLUE, HIGH);
+  digitalWrite(LED_GREEN, HIGH);
+  digitalWrite(LED_RED, LOW);
+
+  Serial.begin(curBaud);
+  delay(200);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.config(local_IP, gateway, subnet);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
+    digitalWrite(LED_BLUE, !digitalRead(LED_BLUE));
+    delay(250);
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    digitalWrite(LED_RED, HIGH);
+    digitalWrite(LED_BLUE, LOW);
+  }
+
+  httpUpdater.setup(&server, "/update");
+  server.on("/", handleRoot);
+  server.on("/api/status", handleStatus);
+  server.on("/api/limit", handleSetLimit);
+  server.on("/api/reg", handleReg);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+  if (millis() - lastPoll >= 2000) {
+    lastPoll = millis();
+    pollGrowatt();
+    digitalWrite(LED_GREEN, grw.ok ? LOW : HIGH);
+  }
+  if (millis() - lastCloud >= 60000) {
+    lastCloud = millis();
+    pushToGrowattApp();
+  }
+}
+
+const char INDEX_HTML[] PROGMEM = R"=====(
+<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Growatt ShineWiFi-X Local</title>
 <style>
 body{margin:0;background:#0b1120;color:#f1f5f9;font-family:system-ui,sans-serif;padding:12px}
@@ -351,59 +400,9 @@ function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{
 function setLim(){let w=document.getElementById('wattIn').value;if(w!=='')fetch('/api/limit?w='+w).then(()=>upd());}
 function doReg(){let f=document.getElementById('fn').value,r=encodeURIComponent(document.getElementById('rg').value),v=encodeURIComponent(document.getElementById('vl').value);fetch('/api/reg?f='+f+'&r='+r+'&v='+v).then(()=>upd());}
 setInterval(upd,2000);upd();
-</script></body></html>)rawliteral";
-  server.send(200, "text/html", h);
-}
+</script></body></html>
+)=====";
 
-unsigned long lastPoll = 0;
-unsigned long lastCloud = 0;
-
-void setup() {
-  rawRegs3000 = (uint16_t*)malloc(120);
-  if (rawRegs3000 != NULL) memset(rawRegs3000, 0, 120);
-
-  pinMode(LED_BLUE, OUTPUT);
-  pinMode(LED_GREEN, OUTPUT);
-  pinMode(LED_RED, OUTPUT);
-  digitalWrite(LED_BLUE, HIGH);
-  digitalWrite(LED_GREEN, HIGH);
-  digitalWrite(LED_RED, LOW);
-
-  Serial.begin(curBaud);
-  delay(200);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.config(local_IP, gateway, subnet);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-
-  unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
-    digitalWrite(LED_BLUE, !digitalRead(LED_BLUE));
-    delay(250);
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    digitalWrite(LED_RED, HIGH);
-    digitalWrite(LED_BLUE, LOW);
-  }
-
-  httpUpdater.setup(&server, "/update");
-  server.on("/", handleRoot);
-  server.on("/api/status", handleStatus);
-  server.on("/api/limit", handleSetLimit);
-  server.on("/api/reg", handleReg);
-  server.begin();
-}
-
-void loop() {
-  server.handleClient();
-  if (millis() - lastPoll >= 2000) {
-    lastPoll = millis();
-    pollGrowatt();
-    digitalWrite(LED_GREEN, grw.ok ? LOW : HIGH);
-  }
-  if (millis() - lastCloud >= 60000) {
-    lastCloud = millis();
-    pushToGrowattApp();
-  }
+void handleRoot() {
+  server.send_P(200, "text/html", INDEX_HTML);
 }
