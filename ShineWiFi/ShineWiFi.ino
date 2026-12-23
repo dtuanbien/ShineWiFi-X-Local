@@ -37,64 +37,64 @@ struct GrowattData {
 
 unsigned long lastPollTime = 0;
 unsigned long lastCloudTime = 0;
-uint8_t pollStep = 0; // Chia nhỏ từng bước đọc để không bao giờ treo chip
+uint8_t pollStep = 0;
 
-// --- 2. ĐỌC DỮ LIỆU MODBUS CHIA NHỎ CHỐNG TREO WDT ---
+// --- 2. ĐỌC DỮ LIỆU MODBUS CHUẨN PROTOCOL V1 (DẢI THANH GHI 0 - 100) ---
 void readGrowattStep() {
-  yield(); // Nhường CPU cho WiFi xử lý
+  yield();
 
   if (pollStep == 0) {
-    // Bước 1: Đọc PV & AC (3000 -> 3029: chỉ 30 thanh ghi cho nhẹ)
+    // Bước 1: Đọc Input Registers từ 0 đến 44 (45 thanh ghi: PV, AC, Tần số, Điện áp)
     invData.txCount++;
-    uint8_t res = node.readInputRegisters(3000, 30);
+    uint8_t res = node.readInputRegisters(0, 45);
     if (res == node.ku8MBSuccess) {
       invData.okCount++;
       invData.online = true;
-      invData.status = node.getResponseBuffer(0);
+      invData.status = node.getResponseBuffer(0); // Reg 0: Status
 
+      // Reg 1-2: Tổng công suất PV (0.1W)
       uint32_t ppv = ((uint32_t)node.getResponseBuffer(1) << 16) | node.getResponseBuffer(2);
       invData.pvPower = ppv * 0.1;
 
+      // Reg 3-6: PV1 (V, A, W)
       invData.pv1Volt = node.getResponseBuffer(3) * 0.1;
       invData.pv1Curr = node.getResponseBuffer(4) * 0.1;
       uint32_t ppv1 = ((uint32_t)node.getResponseBuffer(5) << 16) | node.getResponseBuffer(6);
       invData.pv1Power = ppv1 * 0.1;
 
+      // Reg 7-10: PV2 (V, A, W)
       invData.pv2Volt = node.getResponseBuffer(7) * 0.1;
       invData.pv2Curr = node.getResponseBuffer(8) * 0.1;
       uint32_t ppv2 = ((uint32_t)node.getResponseBuffer(9) << 16) | node.getResponseBuffer(10);
       invData.pv2Power = ppv2 * 0.1;
 
-      uint32_t pac = ((uint32_t)node.getResponseBuffer(23) << 16) | node.getResponseBuffer(24);
+      // Reg 11-12: Công suất AC phát ra (0.1W)
+      uint32_t pac = ((uint32_t)node.getResponseBuffer(11) << 16) | node.getResponseBuffer(12);
       invData.acPower = pac * 0.1;
 
-      invData.acFreq = node.getResponseBuffer(25) * 0.01;
-      invData.acVolt = node.getResponseBuffer(26) * 0.1;
-      invData.acCurr = node.getResponseBuffer(27) * 0.1;
+      // Reg 13: Tần số lưới (0.01Hz -> chia 100 ra 50.00Hz)
+      invData.acFreq = node.getResponseBuffer(13) * 0.01;
+
+      // Reg 14-15: Điện áp & Dòng điện AC pha 1
+      invData.acVolt = node.getResponseBuffer(14) * 0.1;
+      invData.acCurr = node.getResponseBuffer(15) * 0.1;
+
+      // Reg 26-29: Sản lượng hôm nay & Tổng sản lượng (0.1 kWh)
+      uint32_t eToday = ((uint32_t)node.getResponseBuffer(26) << 16) | node.getResponseBuffer(27);
+      invData.todayEnergy = eToday * 0.1;
+
+      uint32_t eTotal = ((uint32_t)node.getResponseBuffer(28) << 16) | node.getResponseBuffer(29);
+      invData.totalEnergy = eTotal * 0.1;
+
+      // Reg 32: Nhiệt độ biến tần (0.1 °C)
+      invData.temp = node.getResponseBuffer(32) * 0.1;
     } else {
       invData.online = false;
     }
     pollStep = 1;
   } 
-  else if (pollStep == 1) {
-    // Bước 2: Đọc Sản lượng hôm nay & Tổng sản lượng (3051 -> 3054)
-    uint8_t res2 = node.readInputRegisters(3051, 4);
-    if (res2 == node.ku8MBSuccess) {
-      uint32_t eToday = ((uint32_t)node.getResponseBuffer(0) << 16) | node.getResponseBuffer(1);
-      invData.todayEnergy = eToday * 0.1;
-
-      uint32_t eTotal = ((uint32_t)node.getResponseBuffer(2) << 16) | node.getResponseBuffer(3);
-      invData.totalEnergy = eTotal * 0.1;
-    }
-    pollStep = 2;
-  } 
   else {
-    // Bước 3: Đọc Nhiệt độ (3093) & % Giới hạn công suất (Holding Reg 3)
-    uint8_t resTemp = node.readInputRegisters(3093, 1);
-    if (resTemp == node.ku8MBSuccess) {
-      invData.temp = node.getResponseBuffer(0) * 0.1;
-    }
-    yield();
+    // Bước 2: Đọc Holding Register số 3 để lấy % giới hạn công suất hiện tại
     uint8_t resLim = node.readHoldingRegisters(3, 1);
     if (resLim == node.ku8MBSuccess) {
       invData.limitPercent = node.getResponseBuffer(0);
@@ -263,7 +263,7 @@ void handleApiLimit() {
 
 void setup() {
   pinMode(2, OUTPUT);
-  digitalWrite(2, LOW); // Bật đèn xanh dương báo nguồn
+  digitalWrite(2, LOW);
 
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP("Growatt_Setup");
@@ -276,18 +276,14 @@ void setup() {
   server.on("/api/limit", handleApiLimit);
   server.begin();
 
-  // Khởi tạo giao tiếp biến tần sau cùng để ưu tiên WiFi chạy trước
   Serial.begin(9600);
   node.begin(1, Serial);
 }
 
 void loop() {
   server.handleClient();
-  
-  // Nháy đèn xanh nhịp tim mỗi 1 giây
   digitalWrite(2, (millis() / 1000) % 2);
 
-  // Chờ 5 giây sau khi khởi động mới bắt đầu hỏi dữ liệu biến tần (mỗi 1 giây 1 bước)
   if (millis() > 5000 && millis() - lastPollTime > 1000) {
     lastPollTime = millis();
     readGrowattStep();
