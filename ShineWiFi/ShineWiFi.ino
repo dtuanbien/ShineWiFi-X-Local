@@ -4,8 +4,8 @@
 
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
-const char* DATALOGGER_SN = "XGD4A454YG"; // SN in trên vỏ ShineWiFi-X
-const float MAX_INVERTER_W = 5000.0;      // Công suất tối đa MIN 5000TL-X
+const char* DATALOGGER_SN = "XGD4A454YG"; // SN in tren vo ShineWiFi-X
+const float MAX_INVERTER_W = 5000.0;      // Cong suat toi da MIN 5000TL-X
 
 IPAddress local_IP(192, 168, 1, 15);
 IPAddress gateway(192, 168, 1, 1);
@@ -19,7 +19,7 @@ ESP8266HTTPUpdateServer httpUpdater;
 #define LED_RED   16
 
 uint32_t curBaud = 9600;
-uint16_t rawRegs3000[60]; // Lưu nguyên bộ 60 thanh ghi 3000..3059 để đóng gói gửi lên App Growatt
+uint16_t rawRegs3000[60];
 
 struct GrowattData {
   bool ok = false;
@@ -125,6 +125,8 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
 
 void pollGrowatt() {
   uint16_t r[65];
+  uint16_t tReg[2];
+
   // Giao thuc V1.20 (MIN 5000TL-X / TL-XH: Reg 3000..3059)
   if (mbRead(1, 0x04, 3000, 60, r)) {
     memcpy(rawRegs3000, r, sizeof(rawRegs3000));
@@ -141,7 +143,6 @@ void pollGrowatt() {
     if (acRaw == 0) acRaw = ((uint32_t)r[35] << 16) | r[36];
     grw.acW   = acRaw * 0.1f;
 
-    // Sua doc tan so (r[37] hoac r[25])
     grw.fac   = (r[37] > 0 ? r[37] : r[25]) * 0.01f;
     grw.vac   = r[38] * 0.1f;
 
@@ -150,7 +151,9 @@ void pollGrowatt() {
     grw.eToday = dayRaw * 0.1f;
     grw.eTotal = totRaw * 0.1f;
 
-    if (mbRead(1, 0x04, 3093, 2, r)) grw.tempC = r[0] * 0.1f;
+    if (mbRead(1, 0x04, 3093, 2, tReg)) {
+      grw.tempC = tReg[0] * 0.1f;
+    }
     return;
   }
 
@@ -192,25 +195,20 @@ void pushToGrowattApp() {
     return;
   }
 
-  // Dong goi Frame chuan Growatt Protocol V5/V6 (Function 0x04 - Data Record)
   uint8_t pkt[220];
   memset(pkt, 0, sizeof(pkt));
   
-  // Header 8 byte
-  pkt[0] = 0x00; pkt[1] = 0x01; // Packet ID
-  pkt[2] = 0x00; pkt[3] = 0x05; // Protocol Version 5
-  uint16_t payloadLen = 10 + 10 + 120; // SN(10) + InvSN(10) + 60 regs(120 bytes)
+  pkt[0] = 0x00; pkt[1] = 0x01;
+  pkt[2] = 0x00; pkt[3] = 0x05;
+  uint16_t payloadLen = 10 + 10 + 120;
   pkt[4] = (payloadLen + 2) >> 8;
   pkt[5] = (payloadLen + 2) & 0xFF;
-  pkt[6] = 0x01; // Unit ID
-  pkt[7] = 0x04; // Function: Inverter Data
+  pkt[6] = 0x01;
+  pkt[7] = 0x04;
 
-  // 10 byte Datalogger SN (XGD4A454YG)
   memcpy(&pkt[8], DATALOGGER_SN, 10);
-  // 10 byte Inverter SN placeholder
   memcpy(&pkt[18], "MIN5000TLX", 10);
 
-  // 120 byte du lieu thanh ghi 3000..3059
   for (int i = 0; i < 60; i++) {
     pkt[28 + i * 2] = rawRegs3000[i] >> 8;
     pkt[29 + i * 2] = rawRegs3000[i] & 0xFF;
@@ -268,7 +266,6 @@ void handleSetLimit() {
     return;
   }
 
-  // Ghi vao thanh ghi 3 (hoac 123 / 3003 tuy doi may)
   bool ok = mbWriteSingle(1, 3, (uint16_t)pct);
   if (!ok) ok = mbWriteSingle(1, 123, (uint16_t)pct);
   if (ok) {
@@ -402,7 +399,6 @@ void loop() {
     pollGrowatt();
     digitalWrite(LED_GREEN, grw.ok ? LOW : HIGH);
   }
-  // Gui du lieu len App Growatt moi 60 giay
   if (millis() - lastCloud >= 60000) {
     lastCloud = millis();
     pushToGrowattApp();
