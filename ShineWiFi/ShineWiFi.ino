@@ -5,21 +5,14 @@
 
 // --- 1. CẤU HÌNH MẠNG & THIẾT BỊ ---
 const char* ssid = "TUAN BIEN";
-const char* password = "76767676"; // <--- ĐIỀN MẬT KHẨU WIFI CỦA BẠN VÀO ĐÂY
-const char* DATALOGGER_SN = "XGD4A454YG";    // SN trên vỏ ShineWiFi-X
-const float MAX_INVERTER_W = 5000.0;         // Công suất tối đa Growatt MIN 5000TL-X
-
-// Cấu hình IP tĩnh (giữ nguyên IP 192.168.1.15)
-IPAddress local_IP(192, 168, 1, 15);
-IPAddress gateway(192, 168, 1, 1);
-IPAddress subnet(255, 255, 255, 0);
-IPAddress primaryDNS(8, 8, 8, 8);
+const char* password = "76767676";
+const char* DATALOGGER_SN = "XGD4A454YG";
+const float MAX_INVERTER_W = 5000.0;
 
 ESP8266WebServer server(80);
 ESP8266HTTPUpdateServer httpUpdater;
 ModbusMaster node;
 
-// --- 2. BIẾN LƯU TRỮ DỮ LIỆU ---
 struct GrowattData {
   int status = 0;
   float pvPower = 0;
@@ -40,68 +33,53 @@ struct GrowattData {
 unsigned long lastPollTime = 0;
 unsigned long lastCloudTime = 0;
 
-// --- 3. ĐỌC DỮ LIỆU MODBUS CHUẨN CHO GROWATT MIN 5000TL-X (V1.24) ---
 void readGrowattMIN() {
   invData.txCount++;
-  // Đọc khối 1: Input Registers từ 3000 đến 3049
   uint8_t result = node.readInputRegisters(3000, 50);
   
   if (result == node.ku8MBSuccess) {
     invData.okCount++;
     invData.online = true;
+    invData.status = node.getResponseBuffer(0);
 
-    invData.status = node.getResponseBuffer(0); // 3000: Trạng thái (1 = Normal)
-
-    // 3001-3002: Tổng công suất PV (32-bit, đơn vị 0.1W)
     uint32_t ppv = ((uint32_t)node.getResponseBuffer(1) << 16) | node.getResponseBuffer(2);
     invData.pvPower = ppv * 0.1;
 
-    // 3003-3006: PV1 (V, A, W)
     invData.pv1Volt = node.getResponseBuffer(3) * 0.1;
     invData.pv1Curr = node.getResponseBuffer(4) * 0.1;
     uint32_t ppv1 = ((uint32_t)node.getResponseBuffer(5) << 16) | node.getResponseBuffer(6);
     invData.pv1Power = ppv1 * 0.1;
 
-    // 3007-3010: PV2 (V, A, W)
     invData.pv2Volt = node.getResponseBuffer(7) * 0.1;
     invData.pv2Curr = node.getResponseBuffer(8) * 0.1;
     uint32_t ppv2 = ((uint32_t)node.getResponseBuffer(9) << 16) | node.getResponseBuffer(10);
     invData.pv2Power = ppv2 * 0.1;
 
-    // 3023-3024: Công suất AC phát ra (32-bit, đơn vị 0.1W)
     uint32_t pac = ((uint32_t)node.getResponseBuffer(23) << 16) | node.getResponseBuffer(24);
     invData.acPower = pac * 0.1;
 
-    // 3025: Tần số lưới (đơn vị 0.01Hz -> chia 100 ra 50.00Hz)
     invData.acFreq = node.getResponseBuffer(25) * 0.01;
-
-    // 3026-3027: Điện áp & Dòng điện AC pha 1
     invData.acVolt = node.getResponseBuffer(26) * 0.1;
     invData.acCurr = node.getResponseBuffer(27) * 0.1;
   } else {
     invData.online = false;
   }
 
-  delay(80); // Nghỉ tránh nghẽn bus UART
+  delay(80);
 
-  // Đọc khối 2: Input Registers từ 3050 đến 3095 (Sản lượng & Nhiệt độ)
   uint8_t result2 = node.readInputRegisters(3050, 46);
   if (result2 == node.ku8MBSuccess) {
-    // 3051-3052: Sản lượng hôm nay (0.1 kWh)
     uint32_t eToday = ((uint32_t)node.getResponseBuffer(1) << 16) | node.getResponseBuffer(2);
     invData.todayEnergy = eToday * 0.1;
 
-    // 3053-3054: Tổng sản lượng (0.1 kWh)
     uint32_t eTotal = ((uint32_t)node.getResponseBuffer(3) << 16) | node.getResponseBuffer(4);
     invData.totalEnergy = eTotal * 0.1;
 
-    // 3093: Nhiệt độ biến tần (0.1 °C)
     invData.temp = node.getResponseBuffer(43) * 0.1;
   }
 
   delay(80);
 
-  // Đọc Holding Register số 3 để lấy % giới hạn công suất hiện tại
   uint8_t result3 = node.readHoldingRegisters(3, 1);
   if (result3 == node.ku8MBSuccess) {
     invData.limitPercent = node.getResponseBuffer(0);
@@ -109,12 +87,9 @@ void readGrowattMIN() {
   }
 }
 
-// --- 4. GHI GIỚI HẠN CÔNG SUẤT (WATT -> %) XUỐNG GROWATT ---
 bool setPowerLimitWatt(int targetWatt) {
   if (targetWatt < 0) targetWatt = 0;
   if (targetWatt > MAX_INVERTER_W) targetWatt = (int)MAX_INVERTER_W;
-
-  // Quy đổi Watt sang % (0 - 100%)
   int pct = round((targetWatt / MAX_INVERTER_W) * 100.0);
   
   uint8_t res = node.writeSingleRegister(3, pct);
@@ -126,7 +101,6 @@ bool setPowerLimitWatt(int targetWatt) {
   return false;
 }
 
-// --- 5. GIỮ KẾT NỐI CLOUD GROWATT (SHINEPHONE) ---
 void sendToGrowattCloud() {
   if (WiFi.status() != WL_CONNECTED || !invData.online) return;
   WiFiClient client;
@@ -137,8 +111,8 @@ void sendToGrowattCloud() {
   }
 }
 
-// --- 6. GIAO DIỆN WEB & API JSON ---
 void handleRoot() {
+  String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
   String html = R"rawliteral(
 <!DOCTYPE html>
 <html lang="vi">
@@ -158,7 +132,6 @@ void handleRoot() {
     .sub { font-size: 12px; color: #94a3b8; }
     input[type="number"] { width: 100%; padding: 12px; font-size: 18px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; box-sizing: border-box; margin: 10px 0; }
     button { width: 100%; padding: 12px; font-size: 16px; font-weight: bold; border: none; border-radius: 8px; background: #2563eb; color: white; cursor: pointer; }
-    button:active { background: #1d4ed8; }
     .footer { display: flex; justify-content: space-between; font-size: 12px; color: #94a3b8; margin-top: 10px; }
     a { color: #38bdf8; text-decoration: none; }
   </style>
@@ -167,11 +140,10 @@ void handleRoot() {
   <div class="card header">
     <div>
       <div style="font-weight:bold; font-size:18px;">Growatt MIN 5000TL-X</div>
-      <div class="sub">SN: XGD4A454YG • IP: 192.168.1.15</div>
+      <div class="sub">SN: XGD4A454YG • IP: )rawliteral" + ipStr + R"rawliteral(</div>
     </div>
     <div id="statusBadge" class="badge">ONLINE</div>
   </div>
-
   <div class="grid">
     <div class="card">
       <div class="sub">Công suất PV</div>
@@ -192,7 +164,6 @@ void handleRoot() {
       <div class="val" style="color:#a78bfa;" id="totalEnergy">0.0 kWh</div>
     </div>
   </div>
-
   <div class="card">
     <div style="font-weight:bold; margin-bottom:4px;">Giới hạn công suất phát (0 - 5000 W)</div>
     <div class="sub">Đang đặt: <b id="curLimit" style="color:#fbbf24;">5000 W (100%)</b></div>
@@ -200,12 +171,10 @@ void handleRoot() {
     <button onclick="sendLimit()">Gửi mức công suất xuống Growatt</button>
     <div id="msg" class="sub" style="margin-top:8px; color:#34d399;"></div>
   </div>
-
   <div class="footer">
     <span id="txInfo">TX: 0 | OK: 0</span>
     <a href="/update">Cập nhật Firmware (OTA)</a>
   </div>
-
   <script>
     function fetchData() {
       fetch('/api/data').then(r => r.json()).then(d => {
@@ -217,13 +186,11 @@ void handleRoot() {
         document.getElementById('totalEnergy').innerText = d.totalEnergy.toFixed(1) + ' kWh';
         document.getElementById('curLimit').innerText = `${d.limitWatt} W (${d.limitPercent}%)`;
         document.getElementById('txInfo').innerText = `TX: ${d.txCount} | OK: ${d.okCount}`;
-        
         const b = document.getElementById('statusBadge');
         if(d.online) { b.innerText = 'ONLINE'; b.className = 'badge'; }
         else { b.innerText = 'OFFLINE'; b.className = 'badge offline'; }
       });
     }
-
     function sendLimit() {
       const w = document.getElementById('wattInput').value;
       if(w === '') return;
@@ -233,7 +200,6 @@ void handleRoot() {
         fetchData();
       });
     }
-
     setInterval(fetchData, 2000);
     fetchData();
   </script>
@@ -243,7 +209,6 @@ void handleRoot() {
   server.send(200, "text/html", html);
 }
 
-// API trả về JSON cho Web và cho ESP32 Senergy 4k đọc
 void handleApiData() {
   String json = "{";
   json += "\"online\":" + String(invData.online ? "true" : "false") + ",";
@@ -267,7 +232,6 @@ void handleApiData() {
   server.send(200, "application/json", json);
 }
 
-// API nhận lệnh giới hạn công suất từ Web hoặc từ ESP32 Senergy 4k
 void handleApiLimit() {
   if (server.hasArg("w")) {
     int w = server.arg("w").toInt();
@@ -283,19 +247,19 @@ void setup() {
   Serial.begin(9600);
   node.begin(1, Serial);
 
-  WiFi.mode(WIFI_STA);
-  WiFi.config(local_IP, gateway, subnet, primaryDNS);
+  // Bật đồng thời chế độ kết nối WiFi nhà & phát WiFi dự phòng (192.168.4.1)
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP("Growatt_Setup"); // Phát WiFi không mật khẩu để luôn vào được mạch
+  WiFi.hostname("Growatt-MIN5000");
   WiFi.begin(ssid, password);
 
   int retry = 0;
-  while (WiFi.status() != WL_CONNECTED && retry < 30) {
+  while (WiFi.status() != WL_CONNECTED && retry < 25) {
     delay(500);
     retry++;
   }
 
-  // Khởi tạo OTA tại đường dẫn http://192.168.1
   httpUpdater.setup(&server);
-
   server.on("/", handleRoot);
   server.on("/api/data", handleApiData);
   server.on("/api/limit", handleApiLimit);
@@ -304,12 +268,10 @@ void setup() {
 
 void loop() {
   server.handleClient();
-
   if (millis() - lastPollTime > 2000) {
     lastPollTime = millis();
     readGrowattMIN();
   }
-
   if (millis() - lastCloudTime > 60000) {
     lastCloudTime = millis();
     sendToGrowattCloud();
