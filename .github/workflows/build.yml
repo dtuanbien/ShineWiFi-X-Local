@@ -10,10 +10,9 @@ jobs:
         uses: arduino/setup-arduino-cli@v1
       - name: Install ESP8266 Core & ModbusMaster
         run: |
-          arduino-cli config init
-          arduino-cli config add board_manager.additional_urls https://esp8266.com
-          arduino-cli core update-index
-          arduino-cli core install esp8266:esp8266
+          URL="https://github.com"
+          arduino-cli core update-index --additional-urls "$URL"
+          arduino-cli core install esp8266:esp8266 --additional-urls "$URL"
           arduino-cli lib install "ModbusMaster"
       - name: Compile Firmware (.bin)
         run: |
