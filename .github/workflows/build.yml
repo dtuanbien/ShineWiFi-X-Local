@@ -6,19 +6,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Setup Arduino CLI
-        uses: arduino/setup-arduino-cli@v1
-      - name: Install ESP8266 Core & ModbusMaster
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install PlatformIO
+        run: pip install -U platformio
+      - name: Create platformio.ini
         run: |
-          URL="https://github.com"
-          arduino-cli core update-index --additional-urls "$URL"
-          arduino-cli core install esp8266:esp8266 --additional-urls "$URL"
-          arduino-cli lib install "ModbusMaster"
+          cat << 'EOF' > platformio.ini
+          [platformio]
+          src_dir = ShineWiFi
+
+          [env:esp8266]
+          platform = espressif8266
+          board = esp12e
+          framework = arduino
+          board_build.ldscript = eagle.flash.2m64.ld
+          lib_deps =
+            4-20ma/ModbusMaster @ ^2.0.1
+          EOF
       - name: Compile Firmware (.bin)
-        run: |
-          arduino-cli compile --fqbn esp8266:esp8266:generic:eesz=2M64 --output-dir ./build ./ShineWiFi
+        run: pio run
       - name: Upload .bin Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ShineWiFiX_MIN5000_OTA
-          path: ./build/*.bin
+          path: .pio/build/esp8266/firmware.bin
