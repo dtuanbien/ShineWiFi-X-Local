@@ -1,258 +1,227 @@
-esphome:
-  name: growatt-shine-phu
-  friendly_name: "Growatt MIN 5000TL-X"
-  on_boot:
-    priority: -100
-    then:
-      - number.set:
-          id: growatt_power_limit_percent
-          value: 100
+#include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
+#include <ESP8266HTTPUpdateServer.h>
+#include <SoftwareSerial.h>
+#include <ModbusMaster.h>
 
-esp8266:
-  board: esp01_1m
+// --- CAU HINH WI-FI CHINH & WI-FI PHU DU PHONG ---
+const char* WIFI_SSID = "TUAN BIEN";
+const char* WIFI_PASS = "76767676";
 
-wifi:
-  ssid: "TUAN BIEN"
-  password: "76767676"
-  manual_ip:
-    static_ip: 192.168.1.15
-    gateway: 192.168.1.1
-    subnet: 255.255.255.0
-  ap:
-    ssid: "Growatt-Shine-Phu"
-    password: "12345678"
+const char* AP_SSID   = "Growatt-Shine-Phu";
+const char* AP_PASS   = "12345678";
 
-logger:
-  baud_rate: 0
+IPAddress local_IP(192, 168, 1, 15);
+IPAddress gateway(192, 168, 1, 1);
+IPAddress subnet(255, 255, 255, 0);
 
-ota:
-  platform: esphome
+// --- CAU HINH CHAN RS485 (GPIO0 = TX -> RXD, GPIO2 = RX -> TXD) ---
+SoftwareSerial rs485Serial(2, 0); // RX = GPIO2 (LED xanh), TX = GPIO0 (IO0)
+ModbusMaster node;
 
-web_server:
-  port: 80
-  version: 2
-  local: false
+ESP8266WebServer server(80);
+ESP8266HTTPUpdateServer httpUpdater;
 
-uart:
-  id: mod_bus
-  tx_pin: GPIO0
-  rx_pin: GPIO2
-  baud_rate: 9600
-  stop_bits: 1
+// --- BIEN LUU THONG SO GROWATT ---
+uint16_t invStatus = 0;
+float pvTotalW = 0, pv1V = 0, pv1I = 0, pv1W = 0;
+float pv2V = 0, pv2I = 0, pv2W = 0;
+float acPowerW = 0, gridHz = 0, gridV = 0, gridI = 0;
+float todayKwh = 0, totalKwh = 0, invTemp = 0;
+uint16_t powerLimitPct = 100;
+bool gridOnOff = true;
+unsigned long lastRead = 0;
 
-modbus:
-  id: growatt_modbus
-  uart_id: mod_bus
+void readGrowattData() {
+  // Doc khoi thanh ghi Input 0 -> 40 (41 thanh ghi)
+  uint8_t res1 = node.readInputRegisters(0, 41);
+  if (res1 == node.ku8MBSuccess) {
+    invStatus = node.getResponseBuffer(0);
+    pvTotalW  = (((uint32_t)node.getResponseBuffer(1) << 16) | node.getResponseBuffer(2)) * 0.1;
+    
+    pv1V = node.getResponseBuffer(3) * 0.1;
+    pv1I = node.getResponseBuffer(4) * 0.1;
+    pv1W = (((uint32_t)node.getResponseBuffer(5) << 16) | node.getResponseBuffer(6)) * 0.1;
+    
+    pv2V = node.getResponseBuffer(7) * 0.1;
+    pv2I = node.getResponseBuffer(8) * 0.1;
+    pv2W = (((uint32_t)node.getResponseBuffer(9) << 16) | node.getResponseBuffer(10)) * 0.1;
+    
+    int32_t rawAc = ((int32_t)node.getResponseBuffer(35) << 16) | node.getResponseBuffer(36);
+    acPowerW = rawAc * 0.1;
+    gridHz   = node.getResponseBuffer(37) * 0.01;
+    gridV    = node.getResponseBuffer(38) * 0.1;
+    gridI    = node.getResponseBuffer(39) * 0.1;
+  }
+  delay(50);
 
-modbus_controller:
-  - id: growatt
-    address: 0x1
-    modbus_id: growatt_modbus
-    update_interval: 2s
+  // Doc san luong ngay, tong san luong & nhiet do (thanh ghi 53 -> 94)
+  uint8_t res2 = node.readInputRegisters(53, 42);
+  if (res2 == node.ku8MBSuccess) {
+    todayKwh = (((uint32_t)node.getResponseBuffer(0) << 16) | node.getResponseBuffer(1)) * 0.1;
+    totalKwh = (((uint32_t)node.getResponseBuffer(2) << 16) | node.getResponseBuffer(3)) * 0.1;
+    invTemp  = node.getResponseBuffer(40) * 0.1; // 53 + 40 = 93
+  }
+}
 
-sensor:
-  # --- TONG QUAN ---
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "01. Tong Cong Suat PV"
-    id: growatt_pv_power
-    register_type: read
-    address: 1
-    unit_of_measurement: "W"
-    accuracy_decimals: 0
-    value_type: U_DWORD
-    filters:
-      - multiply: 0.1
+String getJsonData() {
+  String json = "{";
+  json += "\"status\":" + String(invStatus) + ",";
+  json += "\"pv_w\":" + String(pvTotalW, 0) + ",";
+  json += "\"pv1_w\":" + String(pv1W, 0) + ",\"pv1_v\":" + String(pv1V, 1) + ",\"pv1_i\":" + String(pv1I, 1) + ",";
+  json += "\"pv2_w\":" + String(pv2W, 0) + ",\"pv2_v\":" + String(pv2V, 1) + ",\"pv2_i\":" + String(pv2I, 1) + ",";
+  json += "\"ac_w\":" + String(acPowerW, 0) + ",\"grid_v\":" + String(gridV, 1) + ",\"grid_i\":" + String(gridI, 1) + ",\"grid_hz\":" + String(gridHz, 2) + ",";
+  json += "\"today_kwh\":" + String(todayKwh, 1) + ",\"total_kwh\":" + String(totalKwh, 1) + ",\"temp\":" + String(invTemp, 1) + ",";
+  json += "\"limit_pct\":" + String(powerLimitPct) + ",\"on_off\":" + String(gridOnOff ? 1 : 0);
+  json += "}";
+  return json;
+}
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "02. Cong Suat Hoa Luoi AC"
-    id: growatt_ac_power
-    register_type: read
-    address: 35
-    unit_of_measurement: "W"
-    accuracy_decimals: 0
-    value_type: S_DWORD
-    filters:
-      - multiply: 0.1
+void handleRoot() {
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Growatt MIN 5000TL-X</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #121826; color: #f1f5f9; margin: 0; padding: 12px; }
+  .card { background: #1e293b; border-radius: 10px; padding: 14px; margin-bottom: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); }
+  h2 { margin: 0 0 10px 0; font-size: 18px; color: #38bdf8; text-align: center; }
+  h3 { margin: 0 0 8px 0; font-size: 14px; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 4px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .box { background: #0f172a; padding: 10px; border-radius: 8px; text-align: center; }
+  .val { font-size: 20px; font-weight: bold; color: #fbbf24; }
+  .ac { color: #4ade80; }
+  .lbl { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+  .row { display: flex; justify-content: space-between; padding: 5px 0; font-size: 14px; border-bottom: 1px dashed #334155; }
+  input[type=number] { width: 80px; padding: 8px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 16px; text-align: center; }
+  button { padding: 8px 14px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; }
+  .btn-save { background: #0284c7; color: #fff; }
+  .btn-on { background: #16a34a; color: #fff; }
+  .btn-off { background: #dc2626; color: #fff; }
+</style>
+</head>
+<body>
+  <h2>GROWATT MIN 5000TL-X LOCAL</h2>
 
-  # --- CHUOI PIN PV1 (W / V / A) ---
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "03. PV1 - Cong Suat"
-    id: growatt_pv1_w
-    register_type: read
-    address: 5
-    unit_of_measurement: "W"
-    accuracy_decimals: 0
-    value_type: U_DWORD
-    filters:
-      - multiply: 0.1
+  <div class="card">
+    <div class="grid">
+      <div class="box"><div class="val" id="pv_w">0 W</div><div class="lbl">Tong Cong Suat PV</div></div>
+      <div class="box"><div class="val ac" id="ac_w">0 W</div><div class="lbl">Hoa Luoi AC</div></div>
+      <div class="box"><div class="val ac" id="today_kwh">0.0 kWh</div><div class="lbl">San Luong Hom Nay</div></div>
+      <div class="box"><div class="val" id="total_kwh">0.0 kWh</div><div class="lbl">Tong San Luong</div></div>
+    </div>
+  </div>
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "04. PV1 - Dien Ap"
-    id: growatt_pv1_v
-    register_type: read
-    address: 3
-    unit_of_measurement: "V"
-    accuracy_decimals: 1
-    value_type: U_WORD
-    filters:
-      - multiply: 0.1
+  <div class="card">
+    <h3>DAN PIN MAT TROI (PV1 & PV2)</h3>
+    <div class="row"><span>PV1 (Cong suat / Ap / Dong):</span><b id="pv1">0 W | 0.0 V | 0.0 A</b></div>
+    <div class="row"><span>PV2 (Cong suat / Ap / Dong):</span><b id="pv2">0 W | 0.0 V | 0.0 A</b></div>
+  </div>
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "05. PV1 - Dong Dien"
-    id: growatt_pv1_i
-    register_type: read
-    address: 4
-    unit_of_measurement: "A"
-    accuracy_decimals: 1
-    value_type: U_WORD
-    filters:
-      - multiply: 0.1
+  <div class="card">
+    <h3>LUOI DIEN AC & NHIET DO</h3>
+    <div class="row"><span>Dien Ap / Dong / Tan So:</span><b id="ac_detail">0.0 V | 0.0 A | 50.00 Hz</b></div>
+    <div class="row"><span>Nhiet Do / Trang Thai:</span><b id="temp_st">0.0 C | Code: 0</b></div>
+  </div>
 
-  # --- CHUOI PIN PV2 (W / V / A) ---
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "06. PV2 - Cong Suat"
-    id: growatt_pv2_w
-    register_type: read
-    address: 9
-    unit_of_measurement: "W"
-    accuracy_decimals: 0
-    value_type: U_DWORD
-    filters:
-      - multiply: 0.1
+  <div class="card">
+    <h3>CAI DAT CONG SUAT HOA LUOI</h3>
+    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+      <span>Gioi han phat (0-100%):</span>
+      <div>
+        <input type="number" id="inpLimit" min="0" max="100" value="100"> %
+        <button class="btn-save" onclick="setLimit()">Luu</button>
+      </div>
+    </div>
+    <div style="display:flex; align-items:center; justify-content:space-between;">
+      <span>Trang thai phat luoi:</span>
+      <div>
+        <button class="btn-on" onclick="setPower(1)">BAT</button>
+        <button class="btn-off" onclick="setPower(0)">TAT</button>
+      </div>
+    </div>
+  </div>
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "07. PV2 - Dien Ap"
-    id: growatt_pv2_v
-    register_type: read
-    address: 7
-    unit_of_measurement: "V"
-    accuracy_decimals: 1
-    value_type: U_WORD
-    filters:
-      - multiply: 0.1
+  <div style="text-align:center; font-size:12px;">
+    <a href="/update" style="color:#38bdf8;">Cap nhat Firmware (OTA)</a>
+  </div>
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "08. PV2 - Dong Dien"
-    id: growatt_pv2_i
-    register_type: read
-    address: 8
-    unit_of_measurement: "A"
-    accuracy_decimals: 1
-    value_type: U_WORD
-    filters:
-      - multiply: 0.1
+<script>
+  function updateData() {
+    fetch('/json').then(r => r.json()).then(d => {
+      document.getElementById('pv_w').innerText = d.pv_w + ' W';
+      document.getElementById('ac_w').innerText = d.ac_w + ' W';
+      document.getElementById('today_kwh').innerText = d.today_kwh + ' kWh';
+      document.getElementById('total_kwh').innerText = d.total_kwh + ' kWh';
+      document.getElementById('pv1').innerText = `${d.pv1_w} W | ${d.pv1_v} V | ${d.pv1_i} A`;
+      document.getElementById('pv2').innerText = `${d.pv2_w} W | ${d.pv2_v} V | ${d.pv2_i} A`;
+      document.getElementById('ac_detail').innerText = `${d.grid_v} V | ${d.grid_i} A | ${d.grid_hz} Hz`;
+      document.getElementById('temp_st').innerText = `${d.temp} C | Code: ${d.status}`;
+      if (document.activeElement.id !== 'inpLimit') {
+        document.getElementById('inpLimit').value = d.limit_pct;
+      }
+    });
+  }
+  function setLimit() {
+    let val = document.getElementById('inpLimit').value;
+    fetch('/set?limit=' + val).then(() => alert('Da cai gioi han: ' + val + '%'));
+  }
+  function setPower(state) {
+    fetch('/set?on=' + state).then(() => alert(state ? 'Da BAT phat luoi' : 'Da TAT phat luoi'));
+  }
+  setInterval(updateData, 2000);
+  updateData();
+</script>
+</body>
+</html>
+)rawliteral";
+  server.send(200, "text/html", html);
+}
 
-  # --- LUOI DIEN AC (V / A / Hz) ---
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "09. AC - Dien Ap Luoi"
-    id: growatt_grid_v
-    register_type: read
-    address: 38
-    unit_of_measurement: "V"
-    accuracy_decimals: 1
-    value_type: U_WORD
-    filters:
-      - multiply: 0.1
+void handleSet() {
+  if (server.hasArg("limit")) {
+    uint16_t val = constrain(server.arg("limit").toInt(), 0, 100);
+    if (node.writeSingleRegister(3, val) == node.ku8MBSuccess) {
+      powerLimitPct = val;
+    }
+  }
+  if (server.hasArg("on")) {
+    uint16_t st = server.arg("on").toInt() ? 1 : 0;
+    if (node.writeSingleRegister(0, st) == node.ku8MBSuccess) {
+      gridOnOff = (st == 1);
+    }
+  }
+  server.send(200, "application/json", "{\"ok\":1}");
+}
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "10. AC - Dong Dien Luoi"
-    id: growatt_grid_i
-    register_type: read
-    address: 39
-    unit_of_measurement: "A"
-    accuracy_decimals: 1
-    value_type: U_WORD
-    filters:
-      - multiply: 0.1
+void setup() {
+  rs485Serial.begin(9600);
+  node.begin(1, rs485Serial);
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "11. AC - Tan So Luoi"
-    id: growatt_grid_hz
-    register_type: read
-    address: 37
-    unit_of_measurement: "Hz"
-    accuracy_decimals: 2
-    value_type: U_WORD
-    filters:
-      - multiply: 0.01
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.config(local_IP, gateway, subnet);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.softAP(AP_SSID, AP_PASS);
 
-  # --- SAN LUONG & NHIET DO ---
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "12. San Luong Hom Nay"
-    id: growatt_today_kwh
-    register_type: read
-    address: 53
-    unit_of_measurement: "kWh"
-    accuracy_decimals: 1
-    value_type: U_DWORD
-    filters:
-      - multiply: 0.1
+  // Mac dinh dua gioi han phat ve 100% khi khoi dong
+  delay(500);
+  node.writeSingleRegister(3, 100);
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "13. Tong San Luong"
-    id: growatt_total_kwh
-    register_type: read
-    address: 55
-    unit_of_measurement: "kWh"
-    accuracy_decimals: 1
-    value_type: U_DWORD
-    filters:
-      - multiply: 0.1
+  server.on("/", handleRoot);
+  server.on("/json", []() { server.send(200, "application/json", getJsonData()); });
+  server.on("/set", handleSet);
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "14. Nhiet Do Bien Tan"
-    id: growatt_temp
-    register_type: read
-    address: 93
-    unit_of_measurement: "C"
-    accuracy_decimals: 1
-    value_type: U_WORD
-    filters:
-      - multiply: 0.1
+  httpUpdater.setup(&server, "/update");
+  server.begin();
+}
 
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "15. Trang Thai May"
-    id: growatt_status
-    register_type: read
-    address: 0
-    accuracy_decimals: 0
-    value_type: U_WORD
-
-# --- CAI DAT & DIEU KHIEN ---
-number:
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "16. Gioi Han Cong Suat (%)"
-    id: growatt_power_limit_percent
-    address: 3
-    register_type: holding
-    value_type: U_WORD
-    min_value: 0
-    max_value: 100
-    step: 1
-    unit_of_measurement: "%"
-    mode: box
-
-switch:
-  - platform: modbus_controller
-    modbus_controller_id: growatt
-    name: "17. Bat/Tat Phat Luoi"
-    id: growatt_on_off
-    register_type: holding
-    address: 0
-    bitmask: 0x0001
+void loop() {
+  server.handleClient();
+  if (millis() - lastRead >= 2000) {
+    lastRead = millis();
+    readGrowattData();
+  }
+}
