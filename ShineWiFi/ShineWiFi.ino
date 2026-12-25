@@ -5,7 +5,7 @@
 
 // --- CAU HINH WI-FI CHINH & WI-FI PHU ---
 const char* WIFI_SSID = "TUAN BIEN";
-const char* WIFI_PASS = "76767676";
+const char* WIFI_PASS = "MAT_KHAU_WIFI_CUA_BAN";
 
 const char* AP_SSID   = "Growatt-Shine-Phu";
 const char* AP_PASS   = "12345678";
@@ -69,7 +69,7 @@ String getJsonData() {
   json += "\"pv2_w\":" + String(pv2W, 0) + ",\"pv2_v\":" + String(pv2V, 1) + ",\"pv2_i\":" + String(pv2I, 1) + ",";
   json += "\"ac_w\":" + String(acPowerW, 0) + ",\"grid_v\":" + String(gridV, 1) + ",\"grid_i\":" + String(gridI, 1) + ",\"grid_hz\":" + String(gridHz, 2) + ",";
   json += "\"today_kwh\":" + String(todayKwh, 1) + ",\"total_kwh\":" + String(totalKwh, 1) + ",\"temp\":" + String(invTemp, 1) + ",";
-  json += "\"full_hl\":" + String(fullGridMode ? 1 : 0) + ",\"limit_pct\":" + String(powerLimitPct);
+  json += "\"full_hl\":" + String(fullGridMode ? 1 : 0) + ",\"limit_pct\":" + String(powerLimitPct) + ",\"limit_w\":" + String(powerLimitPct * 50);
   json += "}";
   return json;
 }
@@ -93,10 +93,11 @@ void handleRoot() {
   .ac { color: #4ade80; }
   .lbl { font-size: 12px; color: #94a3b8; margin-top: 2px; }
   .row { display: flex; justify-content: space-between; padding: 5px 0; font-size: 14px; border-bottom: 1px dashed #334155; }
-  input[type=number] { width: 85px; padding: 8px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 16px; text-align: center; }
+  input[type=number] { width: 72px; padding: 8px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 16px; text-align: center; }
   input[type=checkbox] { width: 20px; height: 20px; accent-color: #22c55e; cursor: pointer; }
   button { padding: 8px 16px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; background: #0284c7; color: #fff; }
   .mode-box { display: flex; align-items: center; gap: 10px; background: #0f172a; padding: 10px; border-radius: 8px; margin-bottom: 10px; cursor: pointer; }
+  .watt-badge { color: #fbbf24; font-weight: bold; font-size: 15px; margin-left: 4px; }
 </style>
 </head>
 <body>
@@ -134,9 +135,11 @@ void handleRoot() {
     </label>
 
     <div id="boxLimit" style="display:flex; align-items:center; justify-content:space-between; opacity:0.4; pointer-events:none;">
-      <span>Muc CS hoa luoi (0-100%):</span>
-      <div>
-        <input type="number" id="inpLimit" min="0" max="100" value="100"> %
+      <span>Muc CS hoa luoi:</span>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <input type="number" id="inpLimit" min="0" max="100" value="100" oninput="calcWatt()">
+        <span>%</span>
+        <span class="watt-badge" id="lblWatt">(5000 W)</span>
         <button onclick="setLimit()">Luu</button>
       </div>
     </div>
@@ -147,6 +150,11 @@ void handleRoot() {
   </div>
 
 <script>
+  function calcWatt() {
+    let pct = Math.min(100, Math.max(0, parseInt(document.getElementById('inpLimit').value) || 0));
+    document.getElementById('lblWatt').innerText = `(${pct * 50} W)`;
+  }
+
   function updateUIState(isFull) {
     const box = document.getElementById('boxLimit');
     box.style.opacity = isFull ? '0.4' : '1';
@@ -170,6 +178,7 @@ void handleRoot() {
 
       if (document.activeElement.id !== 'inpLimit') {
         document.getElementById('inpLimit').value = d.limit_pct;
+        calcWatt();
       }
     });
   }
@@ -182,7 +191,7 @@ void handleRoot() {
 
   function setLimit() {
     let val = document.getElementById('inpLimit').value;
-    fetch('/set?full=0&limit=' + val).then(() => alert('Da cai muc CS hoa luoi: ' + val + '%'));
+    fetch('/set?full=0&limit=' + val).then(() => alert(`Da cai muc CS hoa luoi: ${val}% (${val * 50}W)`));
   }
 
   setInterval(updateData, 2000);
