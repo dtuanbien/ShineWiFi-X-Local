@@ -6,7 +6,7 @@
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine-Phu";
+const char* AP_SSID = "Growatt-Shine";
 const char* AP_PASS = "12345678";
 
 IPAddress local_IP(192, 168, 1, 15);
@@ -149,6 +149,7 @@ void pollGrowatt() {
 }
 
 void handleStatus() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
   String staIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Dang ket noi...";
   String rssiStr = (WiFi.status() == WL_CONNECTED) ? (" (" + String(WiFi.RSSI()) + "dBm)") : "";
   String j = "{";
@@ -179,6 +180,7 @@ void handleStatus() {
 }
 
 void handleControl() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
   bool full = server.hasArg("full") && server.arg("full") == "1";
   bool meter = server.hasArg("meter") && server.arg("meter") == "1";
   int pct = server.hasArg("pct") ? constrain(server.arg("pct").toInt(), 0, 100) : limitPct;
