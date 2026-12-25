@@ -1,328 +1,360 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
-#include <Updater.h>
+#include <SoftwareSerial.h>
+#include <ModbusMaster.h>
 
+// --- CAU HINH WI-FI CHINH & WI-FI PHU ---
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine-Phu";
-const char* AP_PASS = "12345678";
+const char* AP_SSID   = "Growatt-Shine-Phu";
+const char* AP_PASS   = "12345678";
 
 IPAddress local_IP(192, 168, 1, 15);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
 
+// --- CAU HINH CHAN RS485 (TX1 = GPIO2, IO0 = GPIO0) ---
+SoftwareSerial rs485Serial(2, 0);
+ModbusMaster node;
+
 ESP8266WebServer server(80);
 
-#define LED_BLUE  0
-#define LED_GREEN 2
-#define LED_RED   16
+// --- BIEN LUU THONG SO GROWATT ---
+uint16_t invStatus = 0;
+float pvTotalW = 0, pv1V = 0, pv1I = 0, pv1W = 0;
+float pv2V = 0, pv2I = 0, pv2W = 0;
+float acPowerW = 0, gridHz = 0, gridV = 0, gridI = 0;
+float todayKwh = 0, totalKwh = 0, invTemp = 0;
 
-unsigned long lastPoll = 0;
+// fullGridMode = true -> Tat bam tai (122 = 0), chay het CS PV
+// fullGridMode = false -> Bat bam tai Meter (122 = 1) + Tuy chon CS du ban EVN (123 = pct * 10)
+bool fullGridMode = true;
+uint16_t exportLimitPct = 0; // Mac dinh 0% = Chi chay bam tai (0 day luoi)
+unsigned long lastRead = 0;
 
-bool grwOk = false;
-uint16_t grwStatus = 0;
-float pvW = 0, pv1W = 0, vpv1 = 0, ipv1 = 0, pv2W = 0, vpv2 = 0, ipv2 = 0;
-float acW = 0, vac = 0, iac = 0, fac = 0, tempC = 0, eToday = 0, eTotal = 0;
-bool fullExport = false, useMeter = false;
-int limitPct = 100;
-String diagMsg = "San sang";
-
-uint16_t modbusCRC(const uint8_t* buf, size_t len) {
-  uint16_t crc = 0xFFFF;
-  for (size_t i = 0; i < len; i++) {
-    crc ^= buf[i];
-    for (int j = 0; j < 8; j++) {
-      if (crc & 1) crc = (crc >> 1) ^ 0xA001;
-      else crc >>= 1;
-    }
-  }
-  return crc;
-}
-
-bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_t* outRegs) {
-  while (Serial.available()) Serial.read();
-  uint8_t req[8] = {
-    id, func,
-    (uint8_t)(startReg >> 8), (uint8_t)(startReg & 0xFF),
-    (uint8_t)(count >> 8), (uint8_t)(count & 0xFF),
-    0, 0
-  };
-  uint16_t crc = modbusCRC(req, 6);
-  req[6] = crc & 0xFF;
-  req[7] = crc >> 8;
-
-  Serial.write(req, 8);
-  Serial.flush();
-
-  uint8_t rx[260];
-  size_t idx = 0;
-  size_t expected = 5 + count * 2;
-  unsigned long t0 = millis();
-  while (millis() - t0 < 450) {
-    while (Serial.available() && idx < sizeof(rx)) {
-      rx[idx++] = Serial.read();
-      t0 = millis();
-    }
-    if (idx >= expected) break;
-    delay(2);
-  }
-  if (idx < expected) return false;
-  if (rx[0] != id || rx[1] != func || rx[2] != count * 2) return false;
-  uint16_t rCrc = rx[expected - 2] | (rx[expected - 1] << 8);
-  if (rCrc != modbusCRC(rx, expected - 2)) return false;
-
-  for (uint16_t i = 0; i < count; i++) {
-    outRegs[i] = (rx[3 + i * 2] << 8) | rx[4 + i * 2];
-  }
-  return true;
-}
-
-bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
-  while (Serial.available()) Serial.read();
-  uint8_t req[8] = {
-    id, 0x06,
-    (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
-    (uint8_t)(val >> 8), (uint8_t)(val & 0xFF),
-    0, 0
-  };
-  uint16_t crc = modbusCRC(req, 6);
-  req[6] = crc & 0xFF;
-  req[7] = crc >> 8;
-
-  Serial.write(req, 8);
-  Serial.flush();
-
-  uint8_t rx[16];
-  size_t idx = 0;
-  unsigned long t0 = millis();
-  while (millis() - t0 < 450) {
-    while (Serial.available() && idx < sizeof(rx)) {
-      rx[idx++] = Serial.read();
-    }
-    if (idx >= 8) break;
-    delay(2);
-  }
-  if (idx < 8) return false;
-  uint16_t rCrc = rx[6] | (rx[7] << 8);
-  return (rCrc == modbusCRC(rx, 6) && rx[0] == id && rx[1] == 0x06);
-}
-
-void pollGrowatt() {
-  uint16_t r[65];
-  if (mbRead(1, 0x04, 3000, 60, r)) {
-    grwOk = true;
-    grwStatus = r[0];
-
-    uint32_t pvRaw = ((uint32_t)r[1] << 16) | r[2];
-    pvW = pvRaw * 0.1f;
-    vpv1 = r[3] * 0.1f;
-    ipv1 = r[4] * 0.1f;
-    uint32_t pv1Raw = ((uint32_t)r[5] << 16) | r[6];
-    pv1W = (pv1Raw > 0) ? (pv1Raw * 0.1f) : (vpv1 * ipv1);
-
-    vpv2 = r[7] * 0.1f;
-    ipv2 = r[8] * 0.1f;
-    uint32_t pv2Raw = ((uint32_t)r[9] << 16) | r[10];
-    pv2W = (pv2Raw > 0) ? (pv2Raw * 0.1f) : (vpv2 * ipv2);
-
-    uint32_t acRaw = ((uint32_t)r[35] << 16) | r[36];
-    fac = r[37] * 0.01f;
-    vac = r[38] * 0.1f;
-    iac = r[39] * 0.1f;
-    uint32_t pacL1 = ((uint32_t)r[40] << 16) | r[41];
-    if (acRaw > 0) acW = acRaw * 0.1f;
-    else if (pacL1 > 0) acW = pacL1 * 0.1f;
-    else acW = vac * iac;
-
-    uint32_t dayRaw = ((uint32_t)r[49] << 16) | r[50];
-    uint32_t totRaw = ((uint32_t)r[53] << 16) | r[54];
-    eToday = dayRaw * 0.1f;
-    eTotal = totRaw * 0.1f;
-
-    if (mbRead(1, 0x04, 3093, 2, r)) tempC = r[0] * 0.1f;
-    return;
-  }
-  grwOk = false;
-}
-
-void handleStatus() {
-  String j = "{";
-  j += "\"ok\":" + String(grwOk ? "true" : "false") + ",";
-  j += "\"status\":" + String(grwStatus) + ",";
-  j += "\"pvW\":" + String(pvW, 1) + ",";
-  j += "\"pv1W\":" + String(pv1W, 1) + ",";
-  j += "\"vpv1\":" + String(vpv1, 1) + ",";
-  j += "\"ipv1\":" + String(ipv1, 1) + ",";
-  j += "\"pv2W\":" + String(pv2W, 1) + ",";
-  j += "\"vpv2\":" + String(vpv2, 1) + ",";
-  j += "\"ipv2\":" + String(ipv2, 1) + ",";
-  j += "\"acW\":" + String(acW, 1) + ",";
-  j += "\"vac\":" + String(vac, 1) + ",";
-  j += "\"iac\":" + String(iac, 1) + ",";
-  j += "\"fac\":" + String(fac, 2) + ",";
-  j += "\"tempC\":" + String(tempC, 1) + ",";
-  j += "\"eToday\":" + String(eToday, 1) + ",";
-  j += "\"eTotal\":" + String(eTotal, 1) + ",";
-  j += "\"full\":" + String(fullExport ? "true" : "false") + ",";
-  j += "\"pct\":" + String(limitPct) + ",";
-  j += "\"meter\":" + String(useMeter ? "true" : "false") + ",";
-  j += "\"msg\":\"" + diagMsg + "\"";
-  j += "}";
-  server.send(200, "application/json", j);
-}
-
-void handleControl() {
-  bool full = server.hasArg("full") && server.arg("full") == "1";
-  bool meter = server.hasArg("meter") && server.arg("meter") == "1";
-  int pct = server.hasArg("pct") ? constrain(server.arg("pct").toInt(), 0, 100) : limitPct;
-
-  bool ok = true;
-  if (meter) {
-    ok &= mbWriteSingle(1, 122, full ? 0 : 1);
-    ok &= mbWriteSingle(1, 123, full ? 100 : (uint16_t)pct);
-    ok &= mbWriteSingle(1, 3, 100);
+void applyGrowattMeterMode() {
+  if (fullGridMode) {
+    // Tat bam tai Meter -> Chay hoa luoi het CS PV
+    node.writeSingleRegister(122, 0);
+    delay(60);
+    node.writeSingleRegister(123, 1000);
   } else {
-    mbWriteSingle(1, 122, 0);
-    ok &= mbWriteSingle(1, 3, full ? 100 : (uint16_t)pct);
-  }
-
-  if (ok) {
-    fullExport = full;
-    useMeter = meter;
-    limitPct = pct;
-    diagMsg = full ? "Da bat Hoa Luoi 100%" : ("Da luu gioi han: " + String(pct) + "% (" + String(pct * 50) + "W)");
-    server.send(200, "text/plain", diagMsg);
-  } else {
-    diagMsg = "Loi gui lenh xuong Growatt";
-    server.send(500, "text/plain", diagMsg);
+    // Bat bam tai qua Meter (1) + Cai % cong suat du cho phep day ban EVN (0 - 1000)
+    node.writeSingleRegister(122, 1);
+    delay(60);
+    node.writeSingleRegister(123, exportLimitPct * 10);
   }
 }
 
-void handleUpdatePage() {
-  String u;
-  u.reserve(2000);
-  u += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
-  u += F("<title>Nap Firmware OTA</title><style>");
-  u += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:16px}");
-  u += F(".card{background:#111827;border:1px solid #1e293b;border-radius:16px;padding:20px;max-width:440px;margin:20px auto}");
-  u += F("h2{margin:0 0 8px;color:#38bdf8;font-size:20px}p{margin:0 0 18px;color:#94a3b8;font-size:14px;line-height:1.4}");
-  u += F(".file-box{background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px;margin-bottom:16px}");
-  u += F("input[type=file]{width:100%;color:#cbd5e1;font-size:14px}");
-  u += F("button{width:100%;background:#10b981;color:#052e16;border:none;border-radius:10px;padding:13px;font-weight:800;font-size:16px;cursor:pointer}");
-  u += F("button:disabled{opacity:.6}.bar{height:8px;background:#1e293b;border-radius:6px;overflow:hidden;margin-top:14px;display:none}");
-  u += F(".fill{height:100%;width:0;background:#10b981;transition:width .2s}.st{margin-top:10px;font-size:13px;color:#facc15;text-align:center}");
-  u += F("a{display:inline-block;margin-top:18px;color:#38bdf8;text-decoration:none;font-size:14px;font-weight:600}");
-  u += F("</style></head><body><div class='card'><h2>Nap Firmware OTA (.bin)</h2>");
-  u += F("<p>Chon file .bin roi bam Nap len ShineWiFi-X. Khong tat nguon khi dang nap.</p>");
-  u += F("<div class='file-box'><input type='file' id='f' accept='.bin'></div>");
-  u += F("<button id='btn' onclick='up()'>Nap .bin len ShineWiFi-X</button>");
-  u += F("<div class='bar' id='bar'><div class='fill' id='fill'></div></div><div class='st' id='st'></div>");
-  u += F("<a href='/'>&larr; Quay lai trang chinh</a></div><script>");
-  u += F("function up(){let f=document.getElementById('f').files[0];if(!f){alert('Vui long chon file .bin');return;}");
-  u += F("let btn=document.getElementById('btn'),st=document.getElementById('st'),bar=document.getElementById('bar'),fill=document.getElementById('fill');");
-  u += F("btn.disabled=true;bar.style.display='block';st.innerText='Dang nap: 0%';");
-  u += F("let fd=new FormData();fd.append('update',f);let x=new XMLHttpRequest();x.open('POST','/update',true);");
-  u += F("x.upload.onprogress=e=>{if(e.lengthComputable){let p=Math.round(e.loaded*100/e.total);fill.style.width=p+'%';st.innerText='Dang nap: '+p+'%';}};");
-  u += F("x.onload=()=>{if(x.status==200){st.style.color='#4ade80';st.innerText='Nap thanh cong! Dang khoi dong lai...';setTimeout(()=>location.href='/',5000);}else{st.innerText='Loi nap OTA!';btn.disabled=false;}};");
-  u += F("x.onerror=()=>{st.innerText='Mat ket noi khi nap!';btn.disabled=false;};x.send(fd);}");
-  u += F("</script></body></html>");
-  server.send(200, "text/html", u);
+void readGrowattData() {
+  uint8_t res1 = node.readInputRegisters(0, 41);
+  if (res1 == node.ku8MBSuccess) {
+    invStatus = node.getResponseBuffer(0);
+    pvTotalW  = (((uint32_t)node.getResponseBuffer(1) << 16) | node.getResponseBuffer(2)) * 0.1;
+    
+    pv1V = node.getResponseBuffer(3) * 0.1;
+    pv1I = node.getResponseBuffer(4) * 0.1;
+    pv1W = (((uint32_t)node.getResponseBuffer(5) << 16) | node.getResponseBuffer(6)) * 0.1;
+    
+    pv2V = node.getResponseBuffer(7) * 0.1;
+    pv2I = node.getResponseBuffer(8) * 0.1;
+    pv2W = (((uint32_t)node.getResponseBuffer(9) << 16) | node.getResponseBuffer(10)) * 0.1;
+    
+    int32_t rawAc = ((int32_t)node.getResponseBuffer(35) << 16) | node.getResponseBuffer(36);
+    acPowerW = rawAc * 0.1;
+    gridHz   = node.getResponseBuffer(37) * 0.01;
+    gridV    = node.getResponseBuffer(38) * 0.1;
+    gridI    = node.getResponseBuffer(39) * 0.1;
+  }
+  delay(50);
+
+  uint8_t res2 = node.readInputRegisters(53, 42);
+  if (res2 == node.ku8MBSuccess) {
+    todayKwh = (((uint32_t)node.getResponseBuffer(0) << 16) | node.getResponseBuffer(1)) * 0.1;
+    totalKwh = (((uint32_t)node.getResponseBuffer(2) << 16) | node.getResponseBuffer(3)) * 0.1;
+    invTemp  = node.getResponseBuffer(40) * 0.1;
+  }
+  delay(50);
+
+  // Doc trang thai thuc te thanh ghi 122 & 123 tu bien tan de dong bo giao dien
+  if (node.readHoldingRegisters(122, 2) == node.ku8MBSuccess) {
+    uint16_t mEnable = node.getResponseBuffer(0);
+    uint16_t mRate   = node.getResponseBuffer(1);
+    fullGridMode = (mEnable == 0);
+    exportLimitPct = constrain(mRate / 10, 0, 100);
+  }
+}
+
+String getJsonData() {
+  String json = "{";
+  json += "\"status\":" + String(invStatus) + ",";
+  json += "\"pv_w\":" + String(pvTotalW, 0) + ",";
+  json += "\"pv1_w\":" + String(pv1W, 0) + ",\"pv1_v\":" + String(pv1V, 1) + ",\"pv1_i\":" + String(pv1I, 1) + ",";
+  json += "\"pv2_w\":" + String(pv2W, 0) + ",\"pv2_v\":" + String(pv2V, 1) + ",\"pv2_i\":" + String(pv2I, 1) + ",";
+  json += "\"ac_w\":" + String(acPowerW, 0) + ",\"grid_v\":" + String(gridV, 1) + ",\"grid_i\":" + String(gridI, 1) + ",\"grid_hz\":" + String(gridHz, 2) + ",";
+  json += "\"today_kwh\":" + String(todayKwh, 1) + ",\"total_kwh\":" + String(totalKwh, 1) + ",\"temp\":" + String(invTemp, 1) + ",";
+  json += "\"full_hl\":" + String(fullGridMode ? 1 : 0) + ",\"limit_pct\":" + String(exportLimitPct) + ",\"limit_w\":" + String(exportLimitPct * 50);
+  json += "}";
+  return json;
 }
 
 void handleRoot() {
-  String h;
-  h.reserve(4500);
-  h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
-  h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
-  h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
-  h += F(".hdr{text-align:center;color:#38bdf8;font-weight:800;font-size:16px;letter-spacing:.5px;margin:4px 0 12px}");
-  h += F(".card{background:#111827;border:1px solid #1e293b;border-radius:14px;padding:14px;margin-bottom:12px}");
-  h += F(".ttl{font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:10px}");
-  h += F(".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}");
-  h += F(".box{background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center}");
-  h += F(".v-pv{font-size:24px;font-weight:800;color:#f59e0b}.v-ac{font-size:24px;font-weight:800;color:#22c55e}");
-  h += F(".v-day{font-size:22px;font-weight:800;color:#10b981}.v-tot{font-size:22px;font-weight:800;color:#60a5fa}");
-  h += F(".sub{font-size:12px;color:#94a3b8;margin-top:4px}");
-  h += F(".row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;font-size:14px}");
-  h += F(".chk-box{display:flex;align-items:flex-start;gap:10px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px;margin-bottom:10px;cursor:pointer}");
-  h += F(".chk-box input{width:20px;height:20px;margin-top:2px;accent-color:#22c55e}");
-  h += F(".ctrl-row{display:flex;align-items:center;gap:8px;margin-top:8px}");
-  h += F("input[type=number]{width:72px;padding:8px;border-radius:8px;border:1px solid #334155;background:#0b1222;color:#fff;font-size:15px;font-weight:700;text-align:center}");
-  h += F("button{background:#0284c7;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-weight:700;font-size:14px;cursor:pointer}");
-  h += F("</style></head><body>");
-  h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
-  h += F("<div class='card'><div class='grid'>");
-  h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>PV</div></div>");
-  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>AC</div></div>");
-  h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
-  h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
-  h += F("</div></div>");
-  h += F("<div class='card'><div class='ttl'>DAN PIN MAT TROI (PV1 & PV2)</div>");
-  h += F("<div class='row'><span style='color:#94a3b8'>PV1:</span><b id='pv1'>-- V | -- A | -- W</b></div>");
-  h += F("<div class='row'><span style='color:#94a3b8'>PV2:</span><b id='pv2'>-- V | -- A | -- W</b></div></div>");
-  h += F("<div class='card'><div class='ttl'>LUOI DIEN AC & NHIET DO</div>");
-  h += F("<div class='row'><span style='color:#94a3b8'>AC:</span><b id='acInfo'>-- V | -- A | -- Hz</b></div>");
-  h += F("<div class='row'><span style='color:#94a3b8'>Nhiet Do / Trang Thai:</span><b id='stInfo'>-- C | Code: --</b></div></div>");
-  h += F("<div class='card'><div class='ttl'>CHE DO HOA LUOI & BAM TAI</div>");
-  h += F("<label class='chk-box'><input type='checkbox' id='chkFull' onchange='saveCtrl()'><div><b style='color:#4ade80'>Bat Hoa Luoi (Tat Bam Tai - Chay het PV)</b><div class='sub'>Bo tich = Gioi han cong suat phat theo % ben duoi</div></div></label>");
-  h += F("<label class='chk-box'><input type='checkbox' id='chkMeter' onchange='saveCtrl()'><div><b style='color:#38bdf8'>Su dung Meter ngoai (Reg 122/123)</b><div class='sub'>Bo tich neu khong gan Meter (dung Reg 3, khong bao loi)</div></div></label>");
-  h += F("<div class='ctrl-row'><span style='font-size:13px;color:#cbd5e1;flex:1'>CS phat / du hoa luoi:</span><input type='number' id='pctIn' min='0' max='100' value='100' oninput='updW()'><b>%</b><span id='wCalc' style='color:#f59e0b;font-size:12px;font-weight:700'>(5000 W)</span><button onclick='saveCtrl()'>Luu</button></div>");
-  h += F("<div id='msg' style='font-size:12px;color:#94a3b8;margin-top:8px'>San sang</div></div>");
-  h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
-  h += F("<script>let initDone=false;");
-  h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
-  h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
-  h += F("document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';");
-  h += F("document.getElementById('acW').innerText=Math.round(d.acW)+' W';");
-  h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';");
-  h += F("document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';");
-  h += F("document.getElementById('pv1').innerText=d.vpv1.toFixed(1)+' V | '+d.ipv1.toFixed(1)+' A | '+Math.round(d.pv1W)+' W';");
-  h += F("document.getElementById('pv2').innerText=d.vpv2.toFixed(1)+' V | '+d.ipv2.toFixed(1)+' A | '+Math.round(d.pv2W)+' W';");
-  h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
-  h += F("document.getElementById('stInfo').innerText=d.tempC.toFixed(1)+' C | Code: '+d.status+(d.ok?'':' (Mat ket noi)');");
-  h += F("document.getElementById('msg').innerText=d.msg;");
-  h += F("if(!initDone){document.getElementById('chkFull').checked=d.full;document.getElementById('chkMeter').checked=d.meter;document.getElementById('pctIn').value=d.pct;updW();initDone=true;}");
-  h += F("});}");
-  h += F("function saveCtrl(){let f=document.getElementById('chkFull').checked?1:0;let m=document.getElementById('chkMeter').checked?1:0;let p=document.getElementById('pctIn').value;updW();fetch('/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t;});}");
-  h += F("setInterval(upd,2000);upd();</script></body></html>");
-  server.send(200, "text/html", h);
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Growatt MIN 5000TL-X</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #121826; color: #f1f5f9; margin: 0; padding: 12px; }
+  .card { background: #1e293b; border-radius: 10px; padding: 14px; margin-bottom: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); }
+  h2 { margin: 0 0 10px 0; font-size: 18px; color: #38bdf8; text-align: center; }
+  h3 { margin: 0 0 8px 0; font-size: 14px; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 4px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .box { background: #0f172a; padding: 10px; border-radius: 8px; text-align: center; }
+  .val { font-size: 20px; font-weight: bold; color: #fbbf24; }
+  .ac { color: #4ade80; }
+  .lbl { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+  .row { display: flex; justify-content: space-between; padding: 5px 0; font-size: 14px; border-bottom: 1px dashed #334155; }
+  input[type=number] { width: 72px; padding: 8px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 16px; text-align: center; }
+  input[type=checkbox] { width: 20px; height: 20px; accent-color: #22c55e; cursor: pointer; }
+  button { padding: 8px 16px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; background: #0284c7; color: #fff; }
+  .mode-box { display: flex; align-items: center; gap: 10px; background: #0f172a; padding: 10px; border-radius: 8px; margin-bottom: 10px; cursor: pointer; }
+  .watt-badge { color: #fbbf24; font-weight: bold; font-size: 15px; margin-left: 4px; }
+</style>
+</head>
+<body>
+  <h2>GROWATT MIN 5000TL-X LOCAL</h2>
+
+  <div class="card">
+    <div class="grid">
+      <div class="box"><div class="val" id="pv_w">0 W</div><div class="lbl">PV</div></div>
+      <div class="box"><div class="val ac" id="ac_w">0 W</div><div class="lbl">AC</div></div>
+      <div class="box"><div class="val ac" id="today_kwh">0.0 kWh</div><div class="lbl">San Luong Hom Nay</div></div>
+      <div class="box"><div class="val" id="total_kwh">0.0 kWh</div><div class="lbl">Tong San Luong</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>DAN PIN MAT TROI (PV1 & PV2)</h3>
+    <div class="row"><span>PV1 (Cong suat / Ap / Dong):</span><b id="pv1">0 W | 0.0 V | 0.0 A</b></div>
+    <div class="row"><span>PV2 (Cong suat / Ap / Dong):</span><b id="pv2">0 W | 0.0 V | 0.0 A</b></div>
+  </div>
+
+  <div class="card">
+    <h3>LUOI DIEN AC & NHIET DO</h3>
+    <div class="row"><span>Dien Ap / Dong / Tan So:</span><b id="ac_detail">0.0 V | 0.0 A | 50.00 Hz</b></div>
+    <div class="row"><span>Nhiet Do / Trang Thai:</span><b id="temp_st">0.0 C | Code: 1</b></div>
+  </div>
+
+  <div class="card">
+    <h3>CHE DO HOA LUOI & BAM TAI METER</h3>
+    <label class="mode-box">
+      <input type="checkbox" id="chkFullHL" checked onchange="toggleMode()">
+      <div>
+        <div style="font-weight:bold; color:#4ade80;">Bat Hoa Luoi (Tat Bam Tai - Chay het PV)</div>
+        <div style="font-size:12px; color:#94a3b8;">Bo tich = Chay Bam Tai + Tuy chon CS du EVN</div>
+      </div>
+    </label>
+
+    <div id="boxLimit" style="display:flex; align-items:center; justify-content:space-between; opacity:0.4; pointer-events:none;">
+      <span>CS du hoa luoi:</span>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <input type="number" id="inpLimit" min="0" max="100" value="0" oninput="calcWatt()">
+        <span>%</span>
+        <span class="watt-badge" id="lblWatt">(0 W)</span>
+        <button onclick="setLimit()">Luu</button>
+      </div>
+    </div>
+  </div>
+
+  <div style="text-align:center; font-size:13px; margin-top:6px;">
+    <a href="/update" style="color:#38bdf8; text-decoration:none;">Cap nhat Firmware (OTA)</a>
+  </div>
+
+<script>
+  function calcWatt() {
+    let pct = Math.min(100, Math.max(0, parseInt(document.getElementById('inpLimit').value) || 0));
+    document.getElementById('lblWatt').innerText = `(${pct * 50} W)`;
+  }
+
+  function updateUIState(isFull) {
+    const box = document.getElementById('boxLimit');
+    box.style.opacity = isFull ? '0.4' : '1';
+    box.style.pointerEvents = isFull ? 'none' : 'auto';
+  }
+
+  function updateData() {
+    fetch('/json').then(r => r.json()).then(d => {
+      document.getElementById('pv_w').innerText = d.pv_w + ' W';
+      document.getElementById('ac_w').innerText = d.ac_w + ' W';
+      document.getElementById('today_kwh').innerText = d.today_kwh + ' kWh';
+      document.getElementById('total_kwh').innerText = d.total_kwh + ' kWh';
+      document.getElementById('pv1').innerText = `${d.pv1_w} W | ${d.pv1_v} V | ${d.pv1_i} A`;
+      document.getElementById('pv2').innerText = `${d.pv2_w} W | ${d.pv2_v} V | ${d.pv2_i} A`;
+      document.getElementById('ac_detail').innerText = `${d.grid_v} V | ${d.grid_i} A | ${d.grid_hz} Hz`;
+      document.getElementById('temp_st').innerText = `${d.temp} C | Code: ${d.status}`;
+      
+      const chk = document.getElementById('chkFullHL');
+      chk.checked = (d.full_hl === 1);
+      updateUIState(chk.checked);
+
+      if (document.activeElement.id !== 'inpLimit') {
+        document.getElementById('inpLimit').value = d.limit_pct;
+        calcWatt();
+      }
+    });
+  }
+
+  function toggleMode() {
+    const isFull = document.getElementById('chkFullHL').checked ? 1 : 0;
+    updateUIState(isFull === 1);
+    fetch('/set?full=' + isFull);
+  }
+
+  function setLimit() {
+    let val = document.getElementById('inpLimit').value;
+    fetch('/set?full=0&limit=' + val).then(() => alert(`Da cai bam tai + du hoa luoi: ${val}% (${val * 50}W)`));
+  }
+
+  setInterval(updateData, 2000);
+  updateData();
+</script>
+</body>
+</html>
+)rawliteral";
+  server.send(200, "text/html", html);
+}
+
+void handleUpdatePage() {
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nap Firmware OTA</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; align-items: center; min-height: 90vh; margin: 0; padding: 16px; }
+  .card { background: #1e293b; border-radius: 14px; padding: 22px; width: 100%; max-width: 380px; box-shadow: 0 8px 24px rgba(0,0,0,0.4); }
+  h2 { margin: 0 0 10px 0; color: #38bdf8; font-size: 20px; }
+  p { color: #94a3b8; font-size: 14px; line-height: 1.5; margin: 0 0 18px 0; }
+  .file-box { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px; margin-bottom: 16px; }
+  input[type=file] { color: #cbd5e1; font-size: 14px; width: 100%; }
+  .btn { width: 100%; padding: 12px; border: none; border-radius: 8px; background: #10b981; color: #fff; font-size: 16px; font-weight: bold; cursor: pointer; }
+  .btn:disabled { background: #475569; cursor: not-allowed; }
+  .prog-wrap { display: none; margin-top: 16px; }
+  .prog-bar { width: 100%; height: 22px; background: #0f172a; border-radius: 11px; overflow: hidden; border: 1px solid #334155; }
+  .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #0ea5e9, #10b981); transition: width 0.2s; text-align: center; line-height: 22px; font-size: 12px; font-weight: bold; color: #fff; }
+  .status { text-align: center; margin-top: 10px; font-size: 14px; color: #fbbf24; }
+  .back { display: inline-block; margin-top: 18px; color: #38bdf8; text-decoration: none; font-size: 14px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h2>Nạp Firmware OTA (.bin)</h2>
+    <p>Chọn file .bin rồi bấm Nạp lên ShineWiFi. Không tắt nguồn khi đang nạp.</p>
+    <div class="file-box">
+      <input type="file" id="firmwareFile" accept=".bin">
+    </div>
+    <button class="btn" id="btnUpload" onclick="uploadOTA()">Nạp .bin lên ShineWiFi</button>
+
+    <div class="prog-wrap" id="progWrap">
+      <div class="prog-bar"><div class="prog-fill" id="progFill">0%</div></div>
+      <div class="status" id="statusText">Đang tải lên...</div>
+    </div>
+
+    <a href="/" class="back">&larr; Quay lại trang chính</a>
+  </div>
+
+<script>
+  function uploadOTA() {
+    const fileInput = document.getElementById('firmwareFile');
+    if (!fileInput.files.length) { alert('Vui lòng chọn file .bin trước!'); return; }
+
+    const file = fileInput.files[0];
+    const formData = new FormData();
+    formData.append('update', file);
+
+    document.getElementById('btnUpload').disabled = true;
+    document.getElementById('progWrap').style.display = 'block';
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/update', true);
+
+    xhr.upload.onprogress = function(e) {
+      if (e.lengthComputable) {
+        const pct = Math.round((e.loaded / e.total) * 100);
+        const fill = document.getElementById('progFill');
+        fill.style.width = pct + '%';
+        fill.innerText = pct + '%';
+        if (pct === 100) {
+          document.getElementById('statusText').innerText = 'Đang ghi bộ nhớ & khởi động lại...';
+        }
+      }
+    };
+
+    xhr.onload = function() {
+      if (xhr.status === 200) {
+        let sec = 8;
+        const timer = setInterval(() => {
+          document.getElementById('statusText').innerText = `Nạp thành công! Tự động về trang chính sau ${sec}s...`;
+          sec--;
+          if (sec < 0) {
+            clearInterval(timer);
+            window.location.href = '/';
+          }
+        }, 1000);
+      } else {
+        document.getElementById('statusText').innerText = 'Lỗi nạp OTA! Vui lòng thử lại.';
+        document.getElementById('btnUpload').disabled = false;
+      }
+    };
+
+    xhr.onerror = function() {
+      document.getElementById('statusText').innerText = 'Mất kết nối trong lúc nạp!';
+      document.getElementById('btnUpload').disabled = false;
+    };
+
+    xhr.send(formData);
+  }
+</script>
+</body>
+</html>
+)rawliteral";
+  server.send(200, "text/html", html);
+}
+
+void handleSet() {
+  if (server.hasArg("full")) {
+    fullGridMode = (server.arg("full").toInt() == 1);
+  }
+  if (server.hasArg("limit")) {
+    exportLimitPct = constrain(server.arg("limit").toInt(), 0, 100);
+  }
+  applyGrowattMeterMode();
+  server.send(200, "application/json", "{\"ok\":1}");
 }
 
 void setup() {
-  pinMode(LED_BLUE, OUTPUT);
-  pinMode(LED_GREEN, OUTPUT);
-  pinMode(LED_RED, OUTPUT);
-  digitalWrite(LED_BLUE, HIGH);
-  digitalWrite(LED_GREEN, HIGH);
-  digitalWrite(LED_RED, LOW);
-
-  Serial.begin(9600);
-  delay(200);
+  rs485Serial.begin(9600);
+  node.begin(1, rs485Serial);
 
   WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(AP_SSID, AP_PASS);
   WiFi.config(local_IP, gateway, subnet);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-
-  unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
-    digitalWrite(LED_BLUE, !digitalRead(LED_BLUE));
-    delay(250);
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    digitalWrite(LED_RED, HIGH);
-    digitalWrite(LED_BLUE, LOW);
-  }
+  WiFi.softAP(AP_SSID, AP_PASS);
 
   server.on("/", handleRoot);
-  server.on("/api/status", handleStatus);
-  server.on("/api/ctrl", handleControl);
+  server.on("/json", []() { server.send(200, "application/json", getJsonData()); });
+  server.on("/set", handleSet);
+
   server.on("/update", HTTP_GET, handleUpdatePage);
   server.on("/update", HTTP_POST, []() {
     server.sendHeader("Connection", "close");
-    server.send(Update.hasError() ? 500 : 200, "text/plain", Update.hasError() ? "FAIL" : "OK");
+    server.send(200, "text/plain", (Update.hasError()) ? "FAIL" : "OK");
     delay(500);
     ESP.restart();
   }, []() {
@@ -335,15 +367,16 @@ void setup() {
     } else if (upload.status == UPLOAD_FILE_END) {
       Update.end(true);
     }
+    yield();
   });
+
   server.begin();
 }
 
 void loop() {
   server.handleClient();
-  if (millis() - lastPoll >= 2000) {
-    lastPoll = millis();
-    pollGrowatt();
-    digitalWrite(LED_GREEN, grwOk ? LOW : HIGH);
+  if (millis() - lastRead >= 2000) {
+    lastRead = millis();
+    readGrowattData();
   }
 }
