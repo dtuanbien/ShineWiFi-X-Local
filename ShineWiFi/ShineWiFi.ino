@@ -149,6 +149,8 @@ void pollGrowatt() {
 }
 
 void handleStatus() {
+  String staIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Dang ket noi...";
+  String rssiStr = (WiFi.status() == WL_CONNECTED) ? (" (" + String(WiFi.RSSI()) + "dBm)") : "";
   String j = "{";
   j += "\"ok\":" + String(grwOk ? "true" : "false") + ",";
   j += "\"status\":" + String(grwStatus) + ",";
@@ -169,6 +171,8 @@ void handleStatus() {
   j += "\"full\":" + String(fullExport ? "true" : "false") + ",";
   j += "\"pct\":" + String(limitPct) + ",";
   j += "\"meter\":" + String(useMeter ? "true" : "false") + ",";
+  j += "\"staIp\":\"" + staIp + rssiStr + "\",";
+  j += "\"apIp\":\"" + WiFi.softAPIP().toString() + "\",";
   j += "\"msg\":\"" + diagMsg + "\"";
   j += "}";
   server.send(200, "application/json", j);
@@ -197,10 +201,10 @@ void handleControl() {
     useMeter = meter;
     limitPct = pct;
     diagMsg = full ? "Da bat Hoa Luoi 100%" : ("Da luu gioi han: " + String(pct) + "% (" + String(pct * 50) + "W)");
-    server.send(200, "text/plain", diagMsg);
+    server.send(200, "text/plain", "Da luu!\n" + diagMsg);
   } else {
     diagMsg = "Loi gui lenh xuong Growatt";
-    server.send(500, "text/plain", diagMsg);
+    server.send(500, "text/plain", "Loi! Khong gui duoc lenh xuong Growatt");
   }
 }
 
@@ -237,7 +241,7 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(4500);
+  h.reserve(5000);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
@@ -274,6 +278,9 @@ void handleRoot() {
   h += F("<label class='chk-box'><input type='checkbox' id='chkMeter' checked onchange='saveCtrl()'><div><b style='color:#38bdf8'>Su dung Meter ngoai (Reg 122/123)</b><div class='sub'>Bo tich neu khong gan Meter (dung Reg 3, khong bao loi)</div></div></label>");
   h += F("<div class='ctrl-row'><span style='font-size:13px;color:#cbd5e1;flex:1'>CS phat / du hoa luoi:</span><input type='number' id='pctIn' min='0' max='100' value='100' oninput='updW()'><b>%</b><span id='wCalc' style='color:#f59e0b;font-size:12px;font-weight:700'>(5000 W)</span><button onclick='saveCtrl()'>Luu</button></div>");
   h += F("<div id='msg' style='font-size:12px;color:#94a3b8;margin-top:8px'>San sang</div></div>");
+  h += F("<div class='card'><div class='ttl'>THIET LAP WI-FI & THONG SO</div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine-Phu</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.1.15</b></div></div>");
   h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
@@ -286,10 +293,11 @@ void handleRoot() {
   h += F("document.getElementById('pv2').innerText=d.vpv2.toFixed(1)+' V | '+d.ipv2.toFixed(1)+' A | '+Math.round(d.pv2W)+' W';");
   h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
   h += F("document.getElementById('stInfo').innerText=d.tempC.toFixed(1)+' C | Code: '+d.status+(d.ok?'':' (Mat ket noi)');");
+  h += F("document.getElementById('staIp').innerText=d.staIp;document.getElementById('apIp').innerText=d.apIp;");
   h += F("document.getElementById('msg').innerText=d.msg;");
   h += F("if(!initDone){document.getElementById('chkFull').checked=d.full;document.getElementById('chkMeter').checked=d.meter;document.getElementById('pctIn').value=d.pct;updW();initDone=true;}");
   h += F("});}");
-  h += F("function saveCtrl(){let f=document.getElementById('chkFull').checked?1:0;let m=document.getElementById('chkMeter').checked?1:0;let p=document.getElementById('pctIn').value;updW();fetch('/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t;});}");
+  h += F("function saveCtrl(){let f=document.getElementById('chkFull').checked?1:0;let m=document.getElementById('chkMeter').checked?1:0;let p=document.getElementById('pctIn').value;updW();fetch('/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t.replace('\\n',' - ');alert(t);});}");
   h += F("setInterval(upd,2000);upd();</script></body></html>");
   server.send(200, "text/html", h);
 }
