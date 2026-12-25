@@ -1,6 +1,6 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
-#include <ESP8266HTTPUpdateServer.h>
+#include <Updater.h>
 #include <ModbusMaster.h>
 
 const char* WIFI_SSID = "TUAN BIEN";
@@ -11,7 +11,6 @@ IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
 
 ESP8266WebServer server(80);
-ESP8266HTTPUpdateServer httpUpdater;
 ModbusMaster node;
 
 #define LED_BLUE  0
@@ -70,6 +69,7 @@ void pollGrowatt() {
 
   curBaud = (curBaud == 9600) ? 115200 : 9600;
   Serial.begin(curBaud);
+  Serial.swap();
   grwOk = false;
 }
 
@@ -126,6 +126,37 @@ void handleControl() {
   }
 }
 
+void handleUpdatePage() {
+  String u;
+  u.reserve(2000);
+  u += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
+  u += F("<title>Nap Firmware OTA</title><style>");
+  u += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:16px}");
+  u += F(".card{background:#111827;border:1px solid #1e293b;border-radius:16px;padding:20px;max-width:440px;margin:20px auto}");
+  u += F("h2{margin:0 0 8px;color:#38bdf8;font-size:20px}p{margin:0 0 18px;color:#94a3b8;font-size:14px;line-height:1.4}");
+  u += F(".file-box{background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px;margin-bottom:16px}");
+  u += F("input[type=file]{width:100%;color:#cbd5e1;font-size:14px}");
+  u += F("button{width:100%;background:#10b981;color:#052e16;border:none;border-radius:10px;padding:13px;font-weight:800;font-size:16px;cursor:pointer}");
+  u += F("button:disabled{opacity:.6}.bar{height:8px;background:#1e293b;border-radius:6px;overflow:hidden;margin-top:14px;display:none}");
+  u += F(".fill{height:100%;width:0;background:#10b981;transition:width .2s}.st{margin-top:10px;font-size:13px;color:#facc15;text-align:center}");
+  u += F("a{display:inline-block;margin-top:18px;color:#38bdf8;text-decoration:none;font-size:14px;font-weight:600}");
+  u += F("</style></head><body><div class='card'><h2>Nap Firmware OTA (.bin)</h2>");
+  u += F("<p>Chon file .bin roi bam Nap len ShineWiFi-X. Khong tat nguon khi dang nap.</p>");
+  u += F("<div class='file-box'><input type='file' id='f' accept='.bin'></div>");
+  u += F("<button id='btn' onclick='up()'>Nap .bin len ShineWiFi-X</button>");
+  u += F("<div class='bar' id='bar'><div class='fill' id='fill'></div></div><div class='st' id='st'></div>");
+  u += F("<a href='/'>&larr; Quay lai trang chinh</a></div><script>");
+  u += F("function up(){let f=document.getElementById('f').files[0];if(!f){alert('Vui long chon file .bin');return;}");
+  u += F("let btn=document.getElementById('btn'),st=document.getElementById('st'),bar=document.getElementById('bar'),fill=document.getElementById('fill');");
+  u += F("btn.disabled=true;bar.style.display='block';st.innerText='Dang nap: 0%';");
+  u += F("let fd=new FormData();fd.append('update',f);let x=new XMLHttpRequest();x.open('POST','/update',true);");
+  u += F("x.upload.onprogress=e=>{if(e.lengthComputable){let p=Math.round(e.loaded*100/e.total);fill.style.width=p+'%';st.innerText='Dang nap: '+p+'%';}};");
+  u += F("x.onload=()=>{if(x.status==200){st.style.color='#4ade80';st.innerText='Nap thanh cong! Dang khoi dong lai...';setTimeout(()=>location.href='/',5000);}else{st.innerText='Loi nap OTA!';btn.disabled=false;}};");
+  u += F("x.onerror=()=>{st.innerText='Mat ket noi khi nap!';btn.disabled=false;};x.send(fd);}");
+  u += F("</script></body></html>");
+  server.send(200, "text/html", u);
+}
+
 void handleRoot() {
   String h;
   h.reserve(4500);
@@ -165,7 +196,7 @@ void handleRoot() {
   h += F("<label class='chk-box'><input type='checkbox' id='chkMeter' onchange='saveCtrl()'><div><b style='color:#38bdf8'>Su dung Meter ngoai (Reg 122/123)</b><div class='sub'>Bo tich neu khong gan Meter (dung Reg 3, khong bao loi)</div></div></label>");
   h += F("<div class='ctrl-row'><span style='font-size:13px;color:#cbd5e1;flex:1'>CS phat / du hoa luoi:</span><input type='number' id='pctIn' min='0' max='100' value='100' oninput='updW()'><b>%</b><span id='wCalc' style='color:#f59e0b;font-size:12px;font-weight:700'>(5000 W)</span><button onclick='saveCtrl()'>Luu</button></div>");
   h += F("<div id='msg' style='font-size:12px;color:#94a3b8;margin-top:8px'>San sang</div></div>");
-  h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='color:#38bdf8;text-decoration:none;font-size:13px;font-weight:700'>Cap nhat Firmware (OTA)</a></div>");
+  h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
   h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
@@ -194,6 +225,7 @@ void setup() {
   digitalWrite(LED_RED, LOW);
 
   Serial.begin(curBaud);
+  Serial.swap();
   node.begin(1, Serial);
   delay(200);
 
@@ -212,10 +244,26 @@ void setup() {
     digitalWrite(LED_BLUE, LOW);
   }
 
-  httpUpdater.setup(&server, "/update");
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
   server.on("/api/ctrl", handleControl);
+  server.on("/update", HTTP_GET, handleUpdatePage);
+  server.on("/update", HTTP_POST, []() {
+    server.sendHeader("Connection", "close");
+    server.send(Update.hasError() ? 500 : 200, "text/plain", Update.hasError() ? "FAIL" : "OK");
+    delay(500);
+    ESP.restart();
+  }, []() {
+    HTTPUpload& upload = server.upload();
+    if (upload.status == UPLOAD_FILE_START) {
+      uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+      Update.begin(maxSketchSpace);
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+      Update.write(upload.buf, upload.currentSize);
+    } else if (upload.status == UPLOAD_FILE_END) {
+      Update.end(true);
+    }
+  });
   server.begin();
 }
 
