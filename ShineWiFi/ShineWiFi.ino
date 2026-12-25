@@ -5,12 +5,12 @@
 
 // --- CAU HINH WI-FI CHINH & WI-FI PHU ---
 const char* WIFI_SSID = "TUAN BIEN";
-const char* WIFI_PASS = "MAT_KHAU_WIFI_CUA_BAN";
+const char* WIFI_PASS = "76767676";
 
 const char* AP_SSID   = "Growatt-Shine-Phu";
 const char* AP_PASS   = "12345678";
 
-IPAddress local_IP(192, 168, 1, 50);
+IPAddress local_IP(192, 168, 1, 15);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
 
