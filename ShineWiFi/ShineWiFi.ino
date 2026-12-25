@@ -2,23 +2,6 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266HTTPUpdateServer.h>
 
-struct GrowattData {
-  bool ok = false;
-  uint16_t status = 0;
-  float pvW = 0;
-  float pv1W = 0, vpv1 = 0, ipv1 = 0;
-  float pv2W = 0, vpv2 = 0, ipv2 = 0;
-  float acW = 0;
-  float vac = 0, iac = 0, fac = 0;
-  float tempC = 0;
-  float eToday = 0;
-  float eTotal = 0;
-  bool fullExport = false;
-  int limitPct = 100;
-  bool useMeter = false;
-  String msg = "San sang";
-} grw;
-
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
@@ -35,6 +18,14 @@ ESP8266HTTPUpdateServer httpUpdater;
 
 uint32_t curBaud = 9600;
 unsigned long lastPoll = 0;
+
+bool grwOk = false;
+uint16_t grwStatus = 0;
+float pvW = 0, pv1W = 0, vpv1 = 0, ipv1 = 0, pv2W = 0, vpv2 = 0, ipv2 = 0;
+float acW = 0, vac = 0, iac = 0, fac = 0, tempC = 0, eToday = 0, eTotal = 0;
+bool fullExport = false, useMeter = false;
+int limitPct = 100;
+String diagMsg = "San sang";
 
 uint16_t modbusCRC(const uint8_t* buf, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -119,66 +110,66 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
 void pollGrowatt() {
   uint16_t r[65];
   if (mbRead(1, 0x04, 3000, 60, r)) {
-    grw.ok = true;
-    grw.status = r[0];
+    grwOk = true;
+    grwStatus = r[0];
 
     uint32_t pvRaw = ((uint32_t)r[1] << 16) | r[2];
-    grw.pvW   = pvRaw * 0.1f;
-    grw.vpv1  = r[3] * 0.1f;
-    grw.ipv1  = r[4] * 0.1f;
+    pvW = pvRaw * 0.1f;
+    vpv1 = r[3] * 0.1f;
+    ipv1 = r[4] * 0.1f;
     uint32_t pv1Raw = ((uint32_t)r[5] << 16) | r[6];
-    grw.pv1W  = (pv1Raw > 0) ? (pv1Raw * 0.1f) : (grw.vpv1 * grw.ipv1);
+    pv1W = (pv1Raw > 0) ? (pv1Raw * 0.1f) : (vpv1 * ipv1);
 
-    grw.vpv2  = r[7] * 0.1f;
-    grw.ipv2  = r[8] * 0.1f;
+    vpv2 = r[7] * 0.1f;
+    ipv2 = r[8] * 0.1f;
     uint32_t pv2Raw = ((uint32_t)r[9] << 16) | r[10];
-    grw.pv2W  = (pv2Raw > 0) ? (pv2Raw * 0.1f) : (grw.vpv2 * grw.ipv2);
+    pv2W = (pv2Raw > 0) ? (pv2Raw * 0.1f) : (vpv2 * ipv2);
 
     uint32_t acRaw = ((uint32_t)r[35] << 16) | r[36];
-    grw.fac   = r[37] * 0.01f;
-    grw.vac   = r[38] * 0.1f;
-    grw.iac   = r[39] * 0.1f;
+    fac = r[37] * 0.01f;
+    vac = r[38] * 0.1f;
+    iac = r[39] * 0.1f;
     uint32_t pacL1 = ((uint32_t)r[40] << 16) | r[41];
-    if (acRaw > 0) grw.acW = acRaw * 0.1f;
-    else if (pacL1 > 0) grw.acW = pacL1 * 0.1f;
-    else grw.acW = grw.vac * grw.iac;
+    if (acRaw > 0) acW = acRaw * 0.1f;
+    else if (pacL1 > 0) acW = pacL1 * 0.1f;
+    else acW = vac * iac;
 
     uint32_t dayRaw = ((uint32_t)r[49] << 16) | r[50];
     uint32_t totRaw = ((uint32_t)r[53] << 16) | r[54];
-    grw.eToday = dayRaw * 0.1f;
-    grw.eTotal = totRaw * 0.1f;
+    eToday = dayRaw * 0.1f;
+    eTotal = totRaw * 0.1f;
 
-    if (mbRead(1, 0x04, 3093, 2, r)) grw.tempC = r[0] * 0.1f;
+    if (mbRead(1, 0x04, 3093, 2, r)) tempC = r[0] * 0.1f;
     return;
   }
 
   curBaud = (curBaud == 9600) ? 115200 : 9600;
   Serial.begin(curBaud);
-  grw.ok = false;
+  grwOk = false;
 }
 
 void handleStatus() {
   String j = "{";
-  j += "\"ok\":" + String(grw.ok ? "true" : "false") + ",";
-  j += "\"status\":" + String(grw.status) + ",";
-  j += "\"pvW\":" + String(grw.pvW, 1) + ",";
-  j += "\"pv1W\":" + String(grw.pv1W, 1) + ",";
-  j += "\"vpv1\":" + String(grw.vpv1, 1) + ",";
-  j += "\"ipv1\":" + String(grw.ipv1, 1) + ",";
-  j += "\"pv2W\":" + String(grw.pv2W, 1) + ",";
-  j += "\"vpv2\":" + String(grw.vpv2, 1) + ",";
-  j += "\"ipv2\":" + String(grw.ipv2, 1) + ",";
-  j += "\"acW\":" + String(grw.acW, 1) + ",";
-  j += "\"vac\":" + String(grw.vac, 1) + ",";
-  j += "\"iac\":" + String(grw.iac, 1) + ",";
-  j += "\"fac\":" + String(grw.fac, 2) + ",";
-  j += "\"tempC\":" + String(grw.tempC, 1) + ",";
-  j += "\"eToday\":" + String(grw.eToday, 1) + ",";
-  j += "\"eTotal\":" + String(grw.eTotal, 1) + ",";
-  j += "\"full\":" + String(grw.fullExport ? "true" : "false") + ",";
-  j += "\"pct\":" + String(grw.limitPct) + ",";
-  j += "\"meter\":" + String(grw.useMeter ? "true" : "false") + ",";
-  j += "\"msg\":\"" + grw.msg + "\"";
+  j += "\"ok\":" + String(grwOk ? "true" : "false") + ",";
+  j += "\"status\":" + String(grwStatus) + ",";
+  j += "\"pvW\":" + String(pvW, 1) + ",";
+  j += "\"pv1W\":" + String(pv1W, 1) + ",";
+  j += "\"vpv1\":" + String(vpv1, 1) + ",";
+  j += "\"ipv1\":" + String(ipv1, 1) + ",";
+  j += "\"pv2W\":" + String(pv2W, 1) + ",";
+  j += "\"vpv2\":" + String(vpv2, 1) + ",";
+  j += "\"ipv2\":" + String(ipv2, 1) + ",";
+  j += "\"acW\":" + String(acW, 1) + ",";
+  j += "\"vac\":" + String(vac, 1) + ",";
+  j += "\"iac\":" + String(iac, 1) + ",";
+  j += "\"fac\":" + String(fac, 2) + ",";
+  j += "\"tempC\":" + String(tempC, 1) + ",";
+  j += "\"eToday\":" + String(eToday, 1) + ",";
+  j += "\"eTotal\":" + String(eTotal, 1) + ",";
+  j += "\"full\":" + String(fullExport ? "true" : "false") + ",";
+  j += "\"pct\":" + String(limitPct) + ",";
+  j += "\"meter\":" + String(useMeter ? "true" : "false") + ",";
+  j += "\"msg\":\"" + diagMsg + "\"";
   j += "}";
   server.send(200, "application/json", j);
 }
@@ -186,7 +177,7 @@ void handleStatus() {
 void handleControl() {
   bool full = server.hasArg("full") && server.arg("full") == "1";
   bool meter = server.hasArg("meter") && server.arg("meter") == "1";
-  int pct = server.hasArg("pct") ? constrain(server.arg("pct").toInt(), 0, 100) : grw.limitPct;
+  int pct = server.hasArg("pct") ? constrain(server.arg("pct").toInt(), 0, 100) : limitPct;
 
   bool ok = true;
   if (meter) {
@@ -199,108 +190,73 @@ void handleControl() {
   }
 
   if (ok) {
-    grw.fullExport = full;
-    grw.useMeter = meter;
-    grw.limitPct = pct;
-    grw.msg = full ? "Da bat Hoa Luoi 100%" : ("Da luu gioi han: " + String(pct) + "% (" + String(pct * 50) + "W)");
-    server.send(200, "text/plain", grw.msg);
+    fullExport = full;
+    useMeter = meter;
+    limitPct = pct;
+    diagMsg = full ? "Da bat Hoa Luoi 100%" : ("Da luu gioi han: " + String(pct) + "% (" + String(pct * 50) + "W)");
+    server.send(200, "text/plain", diagMsg);
   } else {
-    grw.msg = "Loi gui lenh xuong Growatt";
-    server.send(500, "text/plain", grw.msg);
+    diagMsg = "Loi gui lenh xuong Growatt";
+    server.send(500, "text/plain", diagMsg);
   }
 }
 
 void handleRoot() {
-  String h = R"rawliteral(<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GROWATT MIN 5000TL-X LOCAL</title>
-<style>
-body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}
-.hdr{text-align:center;color:#38bdf8;font-weight:800;font-size:16px;letter-spacing:.5px;margin:4px 0 12px}
-.card{background:#111827;border:1px solid #1e293b;border-radius:14px;padding:14px;margin-bottom:12px}
-.ttl{font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:10px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.box{background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center}
-.v-pv{font-size:24px;font-weight:800;color:#f59e0b}
-.v-ac{font-size:24px;font-weight:800;color:#22c55e}
-.v-day{font-size:22px;font-weight:800;color:#10b981}
-.v-tot{font-size:22px;font-weight:800;color:#60a5fa}
-.sub{font-size:12px;color:#94a3b8;margin-top:4px}
-.row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;font-size:14px}
-.chk-box{display:flex;align-items:flex-start;gap:10px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px;margin-bottom:10px;cursor:pointer}
-.chk-box input{width:20px;height:20px;margin-top:2px;accent-color:#22c55e}
-.ctrl-row{display:flex;align-items:center;gap:8px;margin-top:8px}
-input[type=number]{width:72px;padding:8px;border-radius:8px;border:1px solid #334155;background:#0b1222;color:#fff;font-size:15px;font-weight:700;text-align:center}
-button{background:#0284c7;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-weight:700;font-size:14px;cursor:pointer}
-button:active{opacity:.85}
-</style></head><body>
-<div class="hdr">GROWATT MIN 5000TL-X LOCAL</div>
-<div class="card">
-  <div class="grid">
-    <div class="box"><div class="v-pv" id="pvW">0 W</div><div class="sub">Tong Cong Suat PV</div></div>
-    <div class="box"><div class="v-ac" id="acW">0 W</div><div class="sub">Hoa Luoi AC</div></div>
-    <div class="box"><div class="v-day" id="eDay">0.0 kWh</div><div class="sub">San Luong Hom Nay</div></div>
-    <div class="box"><div class="v-tot" id="eTot">0.0 kWh</div><div class="sub">Tong San Luong</div></div>
-  </div>
-</div>
-<div class="card">
-  <div class="ttl">DAN PIN MAT TROI (PV1 & PV2)</div>
-  <div class="row"><span style="color:#94a3b8">PV1:</span><b id="pv1">-- V | -- A | -- W</b></div>
-  <div class="row"><span style="color:#94a3b8">PV2:</span><b id="pv2">-- V | -- A | -- W</b></div>
-</div>
-<div class="card">
-  <div class="ttl">LUOI DIEN AC & NHIET DO</div>
-  <div class="row"><span style="color:#94a3b8">AC:</span><b id="acInfo">-- V | -- A | -- Hz</b></div>
-  <div class="row"><span style="color:#94a3b8">Nhiet Do / Trang Thai:</span><b id="stInfo">-- C | Code: --</b></div>
-</div>
-<div class="card">
-  <div class="ttl">CHE DO HOA LUOI & BAM TAI</div>
-  <label class="chk-box">
-    <input type="checkbox" id="chkFull" onchange="saveCtrl()">
-    <div><b style="color:#4ade80">Bat Hoa Luoi (Tat Bam Tai - Chay het PV)</b><div class="sub">Bo tich = Gioi han cong suat phat theo % ben duoi</div></div>
-  </label>
-  <label class="chk-box">
-    <input type="checkbox" id="chkMeter" onchange="saveCtrl()">
-    <div><b style="color:#38bdf8">Su dung Meter ngoai (Reg 122/123)</b><div class="sub">Bo tich neu khong gan Meter (dung Reg 3, khong bao loi)</div></div>
-  </label>
-  <div class="ctrl-row">
-    <span style="font-size:13px;color:#cbd5e1;flex:1">CS phat / du hoa luoi:</span>
-    <input type="number" id="pctIn" min="0" max="100" value="100" oninput="updW()">
-    <b>%</b>
-    <span id="wCalc" style="color:#f59e0b;font-size:12px;font-weight:700">(5000 W)</span>
-    <button onclick="saveCtrl()">Luu</button>
-  </div>
-  <div id="msg" style="font-size:12px;color:#94a3b8;margin-top:8px">San sang</div>
-</div>
-<div style="text-align:center;margin:8px 0"><a href="/update" style="color:#38bdf8;text-decoration:none;font-size:13px;font-weight:700">Cap nhat Firmware (OTA)</a></div>
-<script>
-let initDone=false;
-function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}
-function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{
-  document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';
-  document.getElementById('acW').innerText=Math.round(d.acW)+' W';
-  document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';
-  document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';
-  document.getElementById('pv1').innerText=d.vpv1.toFixed(1)+' V | '+d.ipv1.toFixed(1)+' A | '+Math.round(d.pv1W)+' W';
-  document.getElementById('pv2').innerText=d.vpv2.toFixed(1)+' V | '+d.ipv2.toFixed(1)+' A | '+Math.round(d.pv2W)+' W';
-  document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';
-  document.getElementById('stInfo').innerText=d.tempC.toFixed(1)+' C | Code: '+d.status+(d.ok?'':' (Mat ket noi)');
-  document.getElementById('msg').innerText=d.msg;
-  if(!initDone){
-    document.getElementById('chkFull').checked=d.full;
-    document.getElementById('chkMeter').checked=d.meter;
-    document.getElementById('pctIn').value=d.pct;
-    updW();initDone=true;
-  }
-});}
-function saveCtrl(){
-  let f=document.getElementById('chkFull').checked?1:0;
-  let m=document.getElementById('chkMeter').checked?1:0;
-  let p=document.getElementById('pctIn').value;
-  updW();
-  fetch('/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t;});
-}
-setInterval(upd,2000);upd();
-</script></body></html>)rawliteral";
+  String h;
+  h.reserve(4500);
+  h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
+  h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
+  h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
+  h += F(".hdr{text-align:center;color:#38bdf8;font-weight:800;font-size:16px;letter-spacing:.5px;margin:4px 0 12px}");
+  h += F(".card{background:#111827;border:1px solid #1e293b;border-radius:14px;padding:14px;margin-bottom:12px}");
+  h += F(".ttl{font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:10px}");
+  h += F(".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}");
+  h += F(".box{background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center}");
+  h += F(".v-pv{font-size:24px;font-weight:800;color:#f59e0b}.v-ac{font-size:24px;font-weight:800;color:#22c55e}");
+  h += F(".v-day{font-size:22px;font-weight:800;color:#10b981}.v-tot{font-size:22px;font-weight:800;color:#60a5fa}");
+  h += F(".sub{font-size:12px;color:#94a3b8;margin-top:4px}");
+  h += F(".row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;font-size:14px}");
+  h += F(".chk-box{display:flex;align-items:flex-start;gap:10px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px;margin-bottom:10px;cursor:pointer}");
+  h += F(".chk-box input{width:20px;height:20px;margin-top:2px;accent-color:#22c55e}");
+  h += F(".ctrl-row{display:flex;align-items:center;gap:8px;margin-top:8px}");
+  h += F("input[type=number]{width:72px;padding:8px;border-radius:8px;border:1px solid #334155;background:#0b1222;color:#fff;font-size:15px;font-weight:700;text-align:center}");
+  h += F("button{background:#0284c7;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-weight:700;font-size:14px;cursor:pointer}");
+  h += F("</style></head><body>");
+  h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
+  h += F("<div class='card'><div class='grid'>");
+  h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>Tong Cong Suat PV</div></div>");
+  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>Hoa Luoi AC</div></div>");
+  h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
+  h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
+  h += F("</div></div>");
+  h += F("<div class='card'><div class='ttl'>DAN PIN MAT TROI (PV1 & PV2)</div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>PV1:</span><b id='pv1'>-- V | -- A | -- W</b></div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>PV2:</span><b id='pv2'>-- V | -- A | -- W</b></div></div>");
+  h += F("<div class='card'><div class='ttl'>LUOI DIEN AC & NHIET DO</div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>AC:</span><b id='acInfo'>-- V | -- A | -- Hz</b></div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>Nhiet Do / Trang Thai:</span><b id='stInfo'>-- C | Code: --</b></div></div>");
+  h += F("<div class='card'><div class='ttl'>CHE DO HOA LUOI & BAM TAI</div>");
+  h += F("<label class='chk-box'><input type='checkbox' id='chkFull' onchange='saveCtrl()'><div><b style='color:#4ade80'>Bat Hoa Luoi (Tat Bam Tai - Chay het PV)</b><div class='sub'>Bo tich = Gioi han cong suat phat theo % ben duoi</div></div></label>");
+  h += F("<label class='chk-box'><input type='checkbox' id='chkMeter' onchange='saveCtrl()'><div><b style='color:#38bdf8'>Su dung Meter ngoai (Reg 122/123)</b><div class='sub'>Bo tich neu khong gan Meter (dung Reg 3, khong bao loi)</div></div></label>");
+  h += F("<div class='ctrl-row'><span style='font-size:13px;color:#cbd5e1;flex:1'>CS phat / du hoa luoi:</span><input type='number' id='pctIn' min='0' max='100' value='100' oninput='updW()'><b>%</b><span id='wCalc' style='color:#f59e0b;font-size:12px;font-weight:700'>(5000 W)</span><button onclick='saveCtrl()'>Luu</button></div>");
+  h += F("<div id='msg' style='font-size:12px;color:#94a3b8;margin-top:8px'>San sang</div></div>");
+  h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='color:#38bdf8;text-decoration:none;font-size:13px;font-weight:700'>Cap nhat Firmware (OTA)</a></div>");
+  h += F("<script>let initDone=false;");
+  h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
+  h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
+  h += F("document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';");
+  h += F("document.getElementById('acW').innerText=Math.round(d.acW)+' W';");
+  h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';");
+  h += F("document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';");
+  h += F("document.getElementById('pv1').innerText=d.vpv1.toFixed(1)+' V | '+d.ipv1.toFixed(1)+' A | '+Math.round(d.pv1W)+' W';");
+  h += F("document.getElementById('pv2').innerText=d.vpv2.toFixed(1)+' V | '+d.ipv2.toFixed(1)+' A | '+Math.round(d.pv2W)+' W';");
+  h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
+  h += F("document.getElementById('stInfo').innerText=d.tempC.toFixed(1)+' C | Code: '+d.status+(d.ok?'':' (Mat ket noi)');");
+  h += F("document.getElementById('msg').innerText=d.msg;");
+  h += F("if(!initDone){document.getElementById('chkFull').checked=d.full;document.getElementById('chkMeter').checked=d.meter;document.getElementById('pctIn').value=d.pct;updW();initDone=true;}");
+  h += F("});}");
+  h += F("function saveCtrl(){let f=document.getElementById('chkFull').checked?1:0;let m=document.getElementById('chkMeter').checked?1:0;let p=document.getElementById('pctIn').value;updW();fetch('/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t;});}");
+  h += F("setInterval(upd,2000);upd();</script></body></html>");
   server.send(200, "text/html", h);
 }
 
@@ -342,6 +298,6 @@ void loop() {
   if (millis() - lastPoll >= 2000) {
     lastPoll = millis();
     pollGrowatt();
-    digitalWrite(LED_GREEN, grw.ok ? LOW : HIGH);
+    digitalWrite(LED_GREEN, grwOk ? LOW : HIGH);
   }
 }
