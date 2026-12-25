@@ -5,7 +5,7 @@
 
 // --- CAU HINH WI-FI CHINH & WI-FI PHU ---
 const char* WIFI_SSID = "TUAN BIEN";
-const char* WIFI_PASS = "MAT_KHAU_WIFI_CUA_BAN";
+const char* WIFI_PASS = "76767676";
 
 const char* AP_SSID   = "Growatt-Shine-Phu";
 const char* AP_PASS   = "12345678";
