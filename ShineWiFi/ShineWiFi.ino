@@ -298,7 +298,6 @@ void setup() {
   digitalWrite(LED_RED, LOW);
 
   Serial.begin(9600);
-  Serial.swap();
   delay(200);
 
   WiFi.mode(WIFI_AP_STA);
