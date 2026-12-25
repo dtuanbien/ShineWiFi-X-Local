@@ -5,12 +5,12 @@
 
 // --- CAU HINH WI-FI CHINH & WI-FI PHU ---
 const char* WIFI_SSID = "TUAN BIEN";
-const char* WIFI_PASS = "76767676";
+const char* WIFI_PASS = "MAT_KHAU_WIFI_CUA_BAN";
 
 const char* AP_SSID   = "Growatt-Shine-Phu";
 const char* AP_PASS   = "12345678";
 
-IPAddress local_IP(192, 168, 1, 15);
+IPAddress local_IP(192, 168, 1, 50);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
 
@@ -329,7 +329,6 @@ void setup() {
   server.on("/json", []() { server.send(200, "application/json", getJsonData()); });
   server.on("/set", handleSet);
 
-  // Trang giao dien OTA & xu ly nap file .bin
   server.on("/update", HTTP_GET, handleUpdatePage);
   server.on("/update", HTTP_POST, []() {
     server.sendHeader("Connection", "close");
@@ -339,7 +338,6 @@ void setup() {
   }, []() {
     HTTPUpload& upload = server.upload();
     if (upload.status == UPLOAD_FILE_START) {
-      WiFiUDP::stopAll();
       uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
       Update.begin(maxSketchSpace);
     } else if (upload.status == UPLOAD_FILE_WRITE) {
