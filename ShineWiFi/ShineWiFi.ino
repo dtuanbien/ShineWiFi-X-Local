@@ -18,7 +18,6 @@ ESP8266WebServer server(80);
 #define LED_GREEN 2
 #define LED_RED   16
 
-uint32_t curBaud = 9600;
 unsigned long lastPoll = 0;
 
 bool grwOk = false;
@@ -144,9 +143,6 @@ void pollGrowatt() {
     if (mbRead(1, 0x04, 3093, 2, r)) tempC = r[0] * 0.1f;
     return;
   }
-
-  curBaud = (curBaud == 9600) ? 115200 : 9600;
-  Serial.begin(curBaud);
   grwOk = false;
 }
 
@@ -301,7 +297,8 @@ void setup() {
   digitalWrite(LED_GREEN, HIGH);
   digitalWrite(LED_RED, LOW);
 
-  Serial.begin(curBaud);
+  Serial.begin(9600);
+  Serial.swap();
   delay(200);
 
   WiFi.mode(WIFI_AP_STA);
