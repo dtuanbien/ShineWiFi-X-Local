@@ -6,6 +6,9 @@
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
+const char* AP_SSID = "Growatt-Shine-Phu";
+const char* AP_PASS = "12345678";
+
 IPAddress local_IP(192, 168, 1, 15);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
@@ -229,7 +232,8 @@ void setup() {
   node.begin(1, Serial);
   delay(200);
 
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(AP_SSID, AP_PASS);
   WiFi.config(local_IP, gateway, subnet);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 
