@@ -1,6 +1,7 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266HTTPUpdateServer.h>
+#include <ModbusMaster.h>
 
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
@@ -11,6 +12,7 @@ IPAddress subnet(255, 255, 255, 0);
 
 ESP8266WebServer server(80);
 ESP8266HTTPUpdateServer httpUpdater;
+ModbusMaster node;
 
 #define LED_BLUE  0
 #define LED_GREEN 2
@@ -27,119 +29,42 @@ bool fullExport = false, useMeter = false;
 int limitPct = 100;
 String diagMsg = "San sang";
 
-uint16_t modbusCRC(const uint8_t* buf, size_t len) {
-  uint16_t crc = 0xFFFF;
-  for (size_t i = 0; i < len; i++) {
-    crc ^= buf[i];
-    for (int j = 0; j < 8; j++) {
-      if (crc & 1) crc = (crc >> 1) ^ 0xA001;
-      else crc >>= 1;
-    }
-  }
-  return crc;
-}
-
-bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_t* outRegs) {
-  while (Serial.available()) Serial.read();
-  uint8_t req[8] = {
-    id, func,
-    (uint8_t)(startReg >> 8), (uint8_t)(startReg & 0xFF),
-    (uint8_t)(count >> 8), (uint8_t)(count & 0xFF),
-    0, 0
-  };
-  uint16_t crc = modbusCRC(req, 6);
-  req[6] = crc & 0xFF;
-  req[7] = crc >> 8;
-
-  Serial.write(req, 8);
-  Serial.flush();
-
-  uint8_t rx[260];
-  size_t idx = 0;
-  size_t expected = 5 + count * 2;
-  unsigned long t0 = millis();
-  while (millis() - t0 < 450) {
-    while (Serial.available() && idx < sizeof(rx)) {
-      rx[idx++] = Serial.read();
-      t0 = millis();
-    }
-    if (idx >= expected) break;
-    delay(2);
-  }
-  if (idx < expected) return false;
-  if (rx[0] != id || rx[1] != func || rx[2] != count * 2) return false;
-  uint16_t rCrc = rx[expected - 2] | (rx[expected - 1] << 8);
-  if (rCrc != modbusCRC(rx, expected - 2)) return false;
-
-  for (uint16_t i = 0; i < count; i++) {
-    outRegs[i] = (rx[3 + i * 2] << 8) | rx[4 + i * 2];
-  }
-  return true;
-}
-
-bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
-  while (Serial.available()) Serial.read();
-  uint8_t req[8] = {
-    id, 0x06,
-    (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
-    (uint8_t)(val >> 8), (uint8_t)(val & 0xFF),
-    0, 0
-  };
-  uint16_t crc = modbusCRC(req, 6);
-  req[6] = crc & 0xFF;
-  req[7] = crc >> 8;
-
-  Serial.write(req, 8);
-  Serial.flush();
-
-  uint8_t rx[16];
-  size_t idx = 0;
-  unsigned long t0 = millis();
-  while (millis() - t0 < 450) {
-    while (Serial.available() && idx < sizeof(rx)) {
-      rx[idx++] = Serial.read();
-    }
-    if (idx >= 8) break;
-    delay(2);
-  }
-  if (idx < 8) return false;
-  uint16_t rCrc = rx[6] | (rx[7] << 8);
-  return (rCrc == modbusCRC(rx, 6) && rx[0] == id && rx[1] == 0x06);
+uint32_t getU32(uint16_t hi, uint16_t lo) {
+  return ((uint32_t)hi << 16) | lo;
 }
 
 void pollGrowatt() {
-  uint16_t r[65];
-  if (mbRead(1, 0x04, 3000, 60, r)) {
+  uint8_t res = node.readInputRegisters(3000, 60);
+  if (res == node.ku8MBSuccess) {
     grwOk = true;
-    grwStatus = r[0];
+    grwStatus = node.getResponseBuffer(0);
+    pvW = getU32(node.getResponseBuffer(1), node.getResponseBuffer(2)) * 0.1f;
 
-    uint32_t pvRaw = ((uint32_t)r[1] << 16) | r[2];
-    pvW = pvRaw * 0.1f;
-    vpv1 = r[3] * 0.1f;
-    ipv1 = r[4] * 0.1f;
-    uint32_t pv1Raw = ((uint32_t)r[5] << 16) | r[6];
-    pv1W = (pv1Raw > 0) ? (pv1Raw * 0.1f) : (vpv1 * ipv1);
+    vpv1 = node.getResponseBuffer(3) * 0.1f;
+    ipv1 = node.getResponseBuffer(4) * 0.1f;
+    uint32_t p1 = getU32(node.getResponseBuffer(5), node.getResponseBuffer(6));
+    pv1W = (p1 > 0) ? (p1 * 0.1f) : (vpv1 * ipv1);
 
-    vpv2 = r[7] * 0.1f;
-    ipv2 = r[8] * 0.1f;
-    uint32_t pv2Raw = ((uint32_t)r[9] << 16) | r[10];
-    pv2W = (pv2Raw > 0) ? (pv2Raw * 0.1f) : (vpv2 * ipv2);
+    vpv2 = node.getResponseBuffer(7) * 0.1f;
+    ipv2 = node.getResponseBuffer(8) * 0.1f;
+    uint32_t p2 = getU32(node.getResponseBuffer(9), node.getResponseBuffer(10));
+    pv2W = (p2 > 0) ? (p2 * 0.1f) : (vpv2 * ipv2);
 
-    uint32_t acRaw = ((uint32_t)r[35] << 16) | r[36];
-    fac = r[37] * 0.01f;
-    vac = r[38] * 0.1f;
-    iac = r[39] * 0.1f;
-    uint32_t pacL1 = ((uint32_t)r[40] << 16) | r[41];
-    if (acRaw > 0) acW = acRaw * 0.1f;
+    uint32_t pac = getU32(node.getResponseBuffer(35), node.getResponseBuffer(36));
+    fac = node.getResponseBuffer(37) * 0.01f;
+    vac = node.getResponseBuffer(38) * 0.1f;
+    iac = node.getResponseBuffer(39) * 0.1f;
+    uint32_t pacL1 = getU32(node.getResponseBuffer(40), node.getResponseBuffer(41));
+    if (pac > 0) acW = pac * 0.1f;
     else if (pacL1 > 0) acW = pacL1 * 0.1f;
     else acW = vac * iac;
 
-    uint32_t dayRaw = ((uint32_t)r[49] << 16) | r[50];
-    uint32_t totRaw = ((uint32_t)r[53] << 16) | r[54];
-    eToday = dayRaw * 0.1f;
-    eTotal = totRaw * 0.1f;
+    eToday = getU32(node.getResponseBuffer(49), node.getResponseBuffer(50)) * 0.1f;
+    eTotal = getU32(node.getResponseBuffer(53), node.getResponseBuffer(54)) * 0.1f;
 
-    if (mbRead(1, 0x04, 3093, 2, r)) tempC = r[0] * 0.1f;
+    if (node.readInputRegisters(3093, 2) == node.ku8MBSuccess) {
+      tempC = node.getResponseBuffer(0) * 0.1f;
+    }
     return;
   }
 
@@ -181,12 +106,12 @@ void handleControl() {
 
   bool ok = true;
   if (meter) {
-    ok &= mbWriteSingle(1, 122, full ? 0 : 1);
-    ok &= mbWriteSingle(1, 123, full ? 100 : (uint16_t)pct);
-    ok &= mbWriteSingle(1, 3, 100);
+    ok &= (node.writeSingleRegister(122, full ? 0 : 1) == node.ku8MBSuccess);
+    ok &= (node.writeSingleRegister(123, full ? 100 : (uint16_t)pct) == node.ku8MBSuccess);
+    ok &= (node.writeSingleRegister(3, 100) == node.ku8MBSuccess);
   } else {
-    mbWriteSingle(1, 122, 0);
-    ok &= mbWriteSingle(1, 3, full ? 100 : (uint16_t)pct);
+    node.writeSingleRegister(122, 0);
+    ok &= (node.writeSingleRegister(3, full ? 100 : (uint16_t)pct) == node.ku8MBSuccess);
   }
 
   if (ok) {
@@ -269,6 +194,7 @@ void setup() {
   digitalWrite(LED_RED, LOW);
 
   Serial.begin(curBaud);
+  node.begin(1, Serial);
   delay(200);
 
   WiFi.mode(WIFI_STA);
