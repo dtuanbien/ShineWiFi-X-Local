@@ -1,10 +1,10 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
-#include <ESP8266HTTPUpdateServer.h>
+#include <Updater.h>
 #include <SoftwareSerial.h>
 #include <ModbusMaster.h>
 
-// --- CAU HINH WI-FI CHINH & WI-FI PHU DU PHONG ---
+// --- CAU HINH WI-FI CHINH & WI-FI PHU ---
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
@@ -15,12 +15,11 @@ IPAddress local_IP(192, 168, 1, 15);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
 
-// --- CAU HINH CHAN RS485 (GPIO0 = TX -> RXD, GPIO2 = RX -> TXD) ---
-SoftwareSerial rs485Serial(2, 0); // RX = GPIO2 (LED xanh), TX = GPIO0 (IO0)
+// --- CAU HINH CHAN RS485 (TX1 = GPIO2, IO0 = GPIO0) ---
+SoftwareSerial rs485Serial(2, 0);
 ModbusMaster node;
 
 ESP8266WebServer server(80);
-ESP8266HTTPUpdateServer httpUpdater;
 
 // --- BIEN LUU THONG SO GROWATT ---
 uint16_t invStatus = 0;
@@ -28,12 +27,12 @@ float pvTotalW = 0, pv1V = 0, pv1I = 0, pv1W = 0;
 float pv2V = 0, pv2I = 0, pv2W = 0;
 float acPowerW = 0, gridHz = 0, gridV = 0, gridI = 0;
 float todayKwh = 0, totalKwh = 0, invTemp = 0;
+
+bool fullGridMode = true;
 uint16_t powerLimitPct = 100;
-bool gridOnOff = true;
 unsigned long lastRead = 0;
 
 void readGrowattData() {
-  // Doc khoi thanh ghi Input 0 -> 40 (41 thanh ghi)
   uint8_t res1 = node.readInputRegisters(0, 41);
   if (res1 == node.ku8MBSuccess) {
     invStatus = node.getResponseBuffer(0);
@@ -55,12 +54,11 @@ void readGrowattData() {
   }
   delay(50);
 
-  // Doc san luong ngay, tong san luong & nhiet do (thanh ghi 53 -> 94)
   uint8_t res2 = node.readInputRegisters(53, 42);
   if (res2 == node.ku8MBSuccess) {
     todayKwh = (((uint32_t)node.getResponseBuffer(0) << 16) | node.getResponseBuffer(1)) * 0.1;
     totalKwh = (((uint32_t)node.getResponseBuffer(2) << 16) | node.getResponseBuffer(3)) * 0.1;
-    invTemp  = node.getResponseBuffer(40) * 0.1; // 53 + 40 = 93
+    invTemp  = node.getResponseBuffer(40) * 0.1;
   }
 }
 
@@ -72,7 +70,7 @@ String getJsonData() {
   json += "\"pv2_w\":" + String(pv2W, 0) + ",\"pv2_v\":" + String(pv2V, 1) + ",\"pv2_i\":" + String(pv2I, 1) + ",";
   json += "\"ac_w\":" + String(acPowerW, 0) + ",\"grid_v\":" + String(gridV, 1) + ",\"grid_i\":" + String(gridI, 1) + ",\"grid_hz\":" + String(gridHz, 2) + ",";
   json += "\"today_kwh\":" + String(todayKwh, 1) + ",\"total_kwh\":" + String(totalKwh, 1) + ",\"temp\":" + String(invTemp, 1) + ",";
-  json += "\"limit_pct\":" + String(powerLimitPct) + ",\"on_off\":" + String(gridOnOff ? 1 : 0);
+  json += "\"full_hl\":" + String(fullGridMode ? 1 : 0) + ",\"limit_pct\":" + String(powerLimitPct);
   json += "}";
   return json;
 }
@@ -96,11 +94,10 @@ void handleRoot() {
   .ac { color: #4ade80; }
   .lbl { font-size: 12px; color: #94a3b8; margin-top: 2px; }
   .row { display: flex; justify-content: space-between; padding: 5px 0; font-size: 14px; border-bottom: 1px dashed #334155; }
-  input[type=number] { width: 80px; padding: 8px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 16px; text-align: center; }
-  button { padding: 8px 14px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; }
-  .btn-save { background: #0284c7; color: #fff; }
-  .btn-on { background: #16a34a; color: #fff; }
-  .btn-off { background: #dc2626; color: #fff; }
+  input[type=number] { width: 85px; padding: 8px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 16px; text-align: center; }
+  input[type=checkbox] { width: 20px; height: 20px; accent-color: #22c55e; cursor: pointer; }
+  button { padding: 8px 16px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; background: #0284c7; color: #fff; }
+  .mode-box { display: flex; align-items: center; gap: 10px; background: #0f172a; padding: 10px; border-radius: 8px; margin-bottom: 10px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -124,32 +121,39 @@ void handleRoot() {
   <div class="card">
     <h3>LUOI DIEN AC & NHIET DO</h3>
     <div class="row"><span>Dien Ap / Dong / Tan So:</span><b id="ac_detail">0.0 V | 0.0 A | 50.00 Hz</b></div>
-    <div class="row"><span>Nhiet Do / Trang Thai:</span><b id="temp_st">0.0 C | Code: 0</b></div>
+    <div class="row"><span>Nhiet Do / Trang Thai:</span><b id="temp_st">0.0 C | Code: 1</b></div>
   </div>
 
   <div class="card">
-    <h3>CAI DAT CONG SUAT HOA LUOI</h3>
-    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-      <span>Gioi han phat (0-100%):</span>
+    <h3>CHE DO HOA LUOI & BAM TAI</h3>
+    <label class="mode-box">
+      <input type="checkbox" id="chkFullHL" checked onchange="toggleMode()">
+      <div>
+        <div style="font-weight:bold; color:#4ade80;">Bat Hoa Luoi (Chay het CS PV)</div>
+        <div style="font-size:12px; color:#94a3b8;">Bo tich = Chay Bam Tai + Tuy chon CS</div>
+      </div>
+    </label>
+
+    <div id="boxLimit" style="display:flex; align-items:center; justify-content:space-between; opacity:0.4; pointer-events:none;">
+      <span>Muc CS hoa luoi (0-100%):</span>
       <div>
         <input type="number" id="inpLimit" min="0" max="100" value="100"> %
-        <button class="btn-save" onclick="setLimit()">Luu</button>
-      </div>
-    </div>
-    <div style="display:flex; align-items:center; justify-content:space-between;">
-      <span>Trang thai phat luoi:</span>
-      <div>
-        <button class="btn-on" onclick="setPower(1)">BAT</button>
-        <button class="btn-off" onclick="setPower(0)">TAT</button>
+        <button onclick="setLimit()">Luu</button>
       </div>
     </div>
   </div>
 
-  <div style="text-align:center; font-size:12px;">
-    <a href="/update" style="color:#38bdf8;">Cap nhat Firmware (OTA)</a>
+  <div style="text-align:center; font-size:13px; margin-top:6px;">
+    <a href="/update" style="color:#38bdf8; text-decoration:none;">Cap nhat Firmware (OTA)</a>
   </div>
 
 <script>
+  function updateUIState(isFull) {
+    const box = document.getElementById('boxLimit');
+    box.style.opacity = isFull ? '0.4' : '1';
+    box.style.pointerEvents = isFull ? 'none' : 'auto';
+  }
+
   function updateData() {
     fetch('/json').then(r => r.json()).then(d => {
       document.getElementById('pv_w').innerText = d.pv_w + ' W';
@@ -160,18 +164,28 @@ void handleRoot() {
       document.getElementById('pv2').innerText = `${d.pv2_w} W | ${d.pv2_v} V | ${d.pv2_i} A`;
       document.getElementById('ac_detail').innerText = `${d.grid_v} V | ${d.grid_i} A | ${d.grid_hz} Hz`;
       document.getElementById('temp_st').innerText = `${d.temp} C | Code: ${d.status}`;
+      
+      const chk = document.getElementById('chkFullHL');
+      chk.checked = (d.full_hl === 1);
+      updateUIState(chk.checked);
+
       if (document.activeElement.id !== 'inpLimit') {
         document.getElementById('inpLimit').value = d.limit_pct;
       }
     });
   }
+
+  function toggleMode() {
+    const isFull = document.getElementById('chkFullHL').checked ? 1 : 0;
+    updateUIState(isFull === 1);
+    fetch('/set?full=' + isFull);
+  }
+
   function setLimit() {
     let val = document.getElementById('inpLimit').value;
-    fetch('/set?limit=' + val).then(() => alert('Da cai gioi han: ' + val + '%'));
+    fetch('/set?full=0&limit=' + val).then(() => alert('Da cai muc CS hoa luoi: ' + val + '%'));
   }
-  function setPower(state) {
-    fetch('/set?on=' + state).then(() => alert(state ? 'Da BAT phat luoi' : 'Da TAT phat luoi'));
-  }
+
   setInterval(updateData, 2000);
   updateData();
 </script>
@@ -181,19 +195,121 @@ void handleRoot() {
   server.send(200, "text/html", html);
 }
 
+void handleUpdatePage() {
+  String html = R"rawliteral(
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Nap Firmware OTA</title>
+<style>
+  body { font-family: Arial, sans-serif; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; align-items: center; min-height: 90vh; margin: 0; padding: 16px; }
+  .card { background: #1e293b; border-radius: 14px; padding: 22px; width: 100%; max-width: 380px; box-shadow: 0 8px 24px rgba(0,0,0,0.4); }
+  h2 { margin: 0 0 10px 0; color: #38bdf8; font-size: 20px; }
+  p { color: #94a3b8; font-size: 14px; line-height: 1.5; margin: 0 0 18px 0; }
+  .file-box { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px; margin-bottom: 16px; }
+  input[type=file] { color: #cbd5e1; font-size: 14px; width: 100%; }
+  .btn { width: 100%; padding: 12px; border: none; border-radius: 8px; background: #10b981; color: #fff; font-size: 16px; font-weight: bold; cursor: pointer; }
+  .btn:disabled { background: #475569; cursor: not-allowed; }
+  .prog-wrap { display: none; margin-top: 16px; }
+  .prog-bar { width: 100%; height: 22px; background: #0f172a; border-radius: 11px; overflow: hidden; border: 1px solid #334155; }
+  .prog-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #0ea5e9, #10b981); transition: width 0.2s; text-align: center; line-height: 22px; font-size: 12px; font-weight: bold; color: #fff; }
+  .status { text-align: center; margin-top: 10px; font-size: 14px; color: #fbbf24; }
+  .back { display: inline-block; margin-top: 18px; color: #38bdf8; text-decoration: none; font-size: 14px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h2>Nạp Firmware OTA (.bin)</h2>
+    <p>Chọn file .bin rồi bấm Nạp lên ShineWiFi. Không tắt nguồn khi đang nạp.</p>
+    <div class="file-box">
+      <input type="file" id="firmwareFile" accept=".bin">
+    </div>
+    <button class="btn" id="btnUpload" onclick="uploadOTA()">Nạp .bin lên ShineWiFi</button>
+
+    <div class="prog-wrap" id="progWrap">
+      <div class="prog-bar"><div class="prog-fill" id="progFill">0%</div></div>
+      <div class="status" id="statusText">Đang tải lên...</div>
+    </div>
+
+    <a href="/" class="back">&larr; Quay lại trang chính</a>
+  </div>
+
+<script>
+  function uploadOTA() {
+    const fileInput = document.getElementById('firmwareFile');
+    if (!fileInput.files.length) { alert('Vui lòng chọn file .bin trước!'); return; }
+
+    const file = fileInput.files[0];
+    const formData = new FormData();
+    formData.append('update', file);
+
+    document.getElementById('btnUpload').disabled = true;
+    document.getElementById('progWrap').style.display = 'block';
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/update', true);
+
+    xhr.upload.onprogress = function(e) {
+      if (e.lengthComputable) {
+        const pct = Math.round((e.loaded / e.total) * 100);
+        const fill = document.getElementById('progFill');
+        fill.style.width = pct + '%';
+        fill.innerText = pct + '%';
+        if (pct === 100) {
+          document.getElementById('statusText').innerText = 'Đang ghi bộ nhớ & khởi động lại...';
+        }
+      }
+    };
+
+    xhr.onload = function() {
+      if (xhr.status === 200) {
+        let sec = 8;
+        const timer = setInterval(() => {
+          document.getElementById('statusText').innerText = `Nạp thành công! Tự động về trang chính sau ${sec}s...`;
+          sec--;
+          if (sec < 0) {
+            clearInterval(timer);
+            window.location.href = '/';
+          }
+        }, 1000);
+      } else {
+        document.getElementById('statusText').innerText = 'Lỗi nạp OTA! Vui lòng thử lại.';
+        document.getElementById('btnUpload').disabled = false;
+      }
+    };
+
+    xhr.onerror = function() {
+      document.getElementById('statusText').innerText = 'Mất kết nối trong lúc nạp!';
+      document.getElementById('btnUpload').disabled = false;
+    };
+
+    xhr.send(formData);
+  }
+</script>
+</body>
+</html>
+)rawliteral";
+  server.send(200, "text/html", html);
+}
+
 void handleSet() {
-  if (server.hasArg("limit")) {
+  if (server.hasArg("full")) {
+    fullGridMode = (server.arg("full").toInt() == 1);
+    if (fullGridMode) {
+      if (node.writeSingleRegister(3, 100) == node.ku8MBSuccess) {
+        powerLimitPct = 100;
+      }
+    }
+  }
+  if (server.hasArg("limit") && !fullGridMode) {
     uint16_t val = constrain(server.arg("limit").toInt(), 0, 100);
     if (node.writeSingleRegister(3, val) == node.ku8MBSuccess) {
       powerLimitPct = val;
     }
   }
-  if (server.hasArg("on")) {
-    uint16_t st = server.arg("on").toInt() ? 1 : 0;
-    if (node.writeSingleRegister(0, st) == node.ku8MBSuccess) {
-      gridOnOff = (st == 1);
-    }
-  }
+  node.writeSingleRegister(0, 1);
   server.send(200, "application/json", "{\"ok\":1}");
 }
 
@@ -206,15 +322,35 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   WiFi.softAP(AP_SSID, AP_PASS);
 
-  // Mac dinh dua gioi han phat ve 100% khi khoi dong
   delay(500);
+  node.writeSingleRegister(0, 1);
   node.writeSingleRegister(3, 100);
 
   server.on("/", handleRoot);
   server.on("/json", []() { server.send(200, "application/json", getJsonData()); });
   server.on("/set", handleSet);
 
-  httpUpdater.setup(&server, "/update");
+  // Trang giao dien OTA & xu ly nap file .bin
+  server.on("/update", HTTP_GET, handleUpdatePage);
+  server.on("/update", HTTP_POST, []() {
+    server.sendHeader("Connection", "close");
+    server.send(200, "text/plain", (Update.hasError()) ? "FAIL" : "OK");
+    delay(500);
+    ESP.restart();
+  }, []() {
+    HTTPUpload& upload = server.upload();
+    if (upload.status == UPLOAD_FILE_START) {
+      WiFiUDP::stopAll();
+      uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+      Update.begin(maxSketchSpace);
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+      Update.write(upload.buf, upload.currentSize);
+    } else if (upload.status == UPLOAD_FILE_END) {
+      Update.end(true);
+    }
+    yield();
+  });
+
   server.begin();
 }
 
