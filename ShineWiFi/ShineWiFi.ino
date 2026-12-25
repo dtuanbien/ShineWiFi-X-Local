@@ -5,7 +5,7 @@
 
 // --- CAU HINH WI-FI CHINH & WI-FI PHU ---
 const char* WIFI_SSID = "TUAN BIEN";
-const char* WIFI_PASS = "76767676";
+const char* WIFI_PASS = "MAT_KHAU_WIFI_CUA_BAN";
 
 const char* AP_SSID   = "Growatt-Shine-Phu";
 const char* AP_PASS   = "12345678";
@@ -27,9 +27,25 @@ float pv2V = 0, pv2I = 0, pv2W = 0;
 float acPowerW = 0, gridHz = 0, gridV = 0, gridI = 0;
 float todayKwh = 0, totalKwh = 0, invTemp = 0;
 
+// fullGridMode = true -> Tat bam tai (122 = 0), chay het CS PV
+// fullGridMode = false -> Bat bam tai Meter (122 = 1) + Tuy chon CS du ban EVN (123 = pct * 10)
 bool fullGridMode = true;
-uint16_t powerLimitPct = 100;
+uint16_t exportLimitPct = 0; // Mac dinh 0% = Chi chay bam tai (0 day luoi)
 unsigned long lastRead = 0;
+
+void applyGrowattMeterMode() {
+  if (fullGridMode) {
+    // Tat bam tai Meter -> Chay hoa luoi het CS PV
+    node.writeSingleRegister(122, 0);
+    delay(60);
+    node.writeSingleRegister(123, 1000);
+  } else {
+    // Bat bam tai qua Meter (1) + Cai % cong suat du cho phep day ban EVN (0 - 1000)
+    node.writeSingleRegister(122, 1);
+    delay(60);
+    node.writeSingleRegister(123, exportLimitPct * 10);
+  }
+}
 
 void readGrowattData() {
   uint8_t res1 = node.readInputRegisters(0, 41);
@@ -59,6 +75,15 @@ void readGrowattData() {
     totalKwh = (((uint32_t)node.getResponseBuffer(2) << 16) | node.getResponseBuffer(3)) * 0.1;
     invTemp  = node.getResponseBuffer(40) * 0.1;
   }
+  delay(50);
+
+  // Doc trang thai thuc te thanh ghi 122 & 123 tu bien tan de dong bo giao dien
+  if (node.readHoldingRegisters(122, 2) == node.ku8MBSuccess) {
+    uint16_t mEnable = node.getResponseBuffer(0);
+    uint16_t mRate   = node.getResponseBuffer(1);
+    fullGridMode = (mEnable == 0);
+    exportLimitPct = constrain(mRate / 10, 0, 100);
+  }
 }
 
 String getJsonData() {
@@ -69,7 +94,7 @@ String getJsonData() {
   json += "\"pv2_w\":" + String(pv2W, 0) + ",\"pv2_v\":" + String(pv2V, 1) + ",\"pv2_i\":" + String(pv2I, 1) + ",";
   json += "\"ac_w\":" + String(acPowerW, 0) + ",\"grid_v\":" + String(gridV, 1) + ",\"grid_i\":" + String(gridI, 1) + ",\"grid_hz\":" + String(gridHz, 2) + ",";
   json += "\"today_kwh\":" + String(todayKwh, 1) + ",\"total_kwh\":" + String(totalKwh, 1) + ",\"temp\":" + String(invTemp, 1) + ",";
-  json += "\"full_hl\":" + String(fullGridMode ? 1 : 0) + ",\"limit_pct\":" + String(powerLimitPct) + ",\"limit_w\":" + String(powerLimitPct * 50);
+  json += "\"full_hl\":" + String(fullGridMode ? 1 : 0) + ",\"limit_pct\":" + String(exportLimitPct) + ",\"limit_w\":" + String(exportLimitPct * 50);
   json += "}";
   return json;
 }
@@ -125,21 +150,21 @@ void handleRoot() {
   </div>
 
   <div class="card">
-    <h3>CHE DO HOA LUOI & BAM TAI</h3>
+    <h3>CHE DO HOA LUOI & BAM TAI METER</h3>
     <label class="mode-box">
       <input type="checkbox" id="chkFullHL" checked onchange="toggleMode()">
       <div>
-        <div style="font-weight:bold; color:#4ade80;">Bat Hoa Luoi (Chay het CS PV)</div>
-        <div style="font-size:12px; color:#94a3b8;">Bo tich = Chay Bam Tai + Tuy chon CS</div>
+        <div style="font-weight:bold; color:#4ade80;">Bat Hoa Luoi (Tat Bam Tai - Chay het PV)</div>
+        <div style="font-size:12px; color:#94a3b8;">Bo tich = Chay Bam Tai + Tuy chon CS du EVN</div>
       </div>
     </label>
 
     <div id="boxLimit" style="display:flex; align-items:center; justify-content:space-between; opacity:0.4; pointer-events:none;">
-      <span>Muc CS hoa luoi:</span>
+      <span>CS du hoa luoi:</span>
       <div style="display:flex; align-items:center; gap:6px;">
-        <input type="number" id="inpLimit" min="0" max="100" value="100" oninput="calcWatt()">
+        <input type="number" id="inpLimit" min="0" max="100" value="0" oninput="calcWatt()">
         <span>%</span>
-        <span class="watt-badge" id="lblWatt">(5000 W)</span>
+        <span class="watt-badge" id="lblWatt">(0 W)</span>
         <button onclick="setLimit()">Luu</button>
       </div>
     </div>
@@ -191,7 +216,7 @@ void handleRoot() {
 
   function setLimit() {
     let val = document.getElementById('inpLimit').value;
-    fetch('/set?full=0&limit=' + val).then(() => alert(`Da cai muc CS hoa luoi: ${val}% (${val * 50}W)`));
+    fetch('/set?full=0&limit=' + val).then(() => alert(`Da cai bam tai + du hoa luoi: ${val}% (${val * 50}W)`));
   }
 
   setInterval(updateData, 2000);
@@ -305,19 +330,11 @@ void handleUpdatePage() {
 void handleSet() {
   if (server.hasArg("full")) {
     fullGridMode = (server.arg("full").toInt() == 1);
-    if (fullGridMode) {
-      if (node.writeSingleRegister(3, 100) == node.ku8MBSuccess) {
-        powerLimitPct = 100;
-      }
-    }
   }
-  if (server.hasArg("limit") && !fullGridMode) {
-    uint16_t val = constrain(server.arg("limit").toInt(), 0, 100);
-    if (node.writeSingleRegister(3, val) == node.ku8MBSuccess) {
-      powerLimitPct = val;
-    }
+  if (server.hasArg("limit")) {
+    exportLimitPct = constrain(server.arg("limit").toInt(), 0, 100);
   }
-  node.writeSingleRegister(0, 1);
+  applyGrowattMeterMode();
   server.send(200, "application/json", "{\"ok\":1}");
 }
 
@@ -329,10 +346,6 @@ void setup() {
   WiFi.config(local_IP, gateway, subnet);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   WiFi.softAP(AP_SSID, AP_PASS);
-
-  delay(500);
-  node.writeSingleRegister(0, 1);
-  node.writeSingleRegister(3, 100);
 
   server.on("/", handleRoot);
   server.on("/json", []() { server.send(200, "application/json", getJsonData()); });
