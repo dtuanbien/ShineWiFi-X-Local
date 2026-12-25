@@ -257,8 +257,8 @@ void handleRoot() {
   h += F("</style></head><body>");
   h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
   h += F("<div class='card'><div class='grid'>");
-  h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>Tong Cong Suat PV</div></div>");
-  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>Hoa Luoi AC</div></div>");
+  h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>PV</div></div>");
+  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>AC</div></div>");
   h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
   h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
   h += F("</div></div>");
