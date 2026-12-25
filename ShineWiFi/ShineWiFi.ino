@@ -2,22 +2,6 @@
 #include <ESP8266WebServer.h>
 #include <ESP8266HTTPUpdateServer.h>
 
-const char* WIFI_SSID = "TUAN BIEN";
-const char* WIFI_PASS = "76767676";
-
-IPAddress local_IP(192, 168, 1, 15);
-IPAddress gateway(192, 168, 1, 1);
-IPAddress subnet(255, 255, 255, 0);
-
-ESP8266WebServer server(80);
-ESP8266HTTPUpdateServer httpUpdater;
-
-#define LED_BLUE  0
-#define LED_GREEN 2
-#define LED_RED   16
-
-uint32_t curBaud = 9600;
-
 struct GrowattData {
   bool ok = false;
   uint16_t status = 0;
@@ -34,6 +18,23 @@ struct GrowattData {
   bool useMeter = false;
   String msg = "San sang";
 } grw;
+
+const char* WIFI_SSID = "TUAN BIEN";
+const char* WIFI_PASS = "76767676";
+
+IPAddress local_IP(192, 168, 1, 15);
+IPAddress gateway(192, 168, 1, 1);
+IPAddress subnet(255, 255, 255, 0);
+
+ESP8266WebServer server(80);
+ESP8266HTTPUpdateServer httpUpdater;
+
+#define LED_BLUE  0
+#define LED_GREEN 2
+#define LED_RED   16
+
+uint32_t curBaud = 9600;
+unsigned long lastPoll = 0;
 
 uint16_t modbusCRC(const uint8_t* buf, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -302,8 +303,6 @@ setInterval(upd,2000);upd();
 </script></body></html>)rawliteral";
   server.send(200, "text/html", h);
 }
-
-unsigned long lastPoll = 0;
 
 void setup() {
   pinMode(LED_BLUE, OUTPUT);
