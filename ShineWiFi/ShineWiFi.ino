@@ -8,12 +8,14 @@
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine-Phu";
+const char* AP_SSID = "Growatt-Shine";
 const char* AP_PASS = "12345678";
 
 IPAddress local_IP(192, 168, 1, 15);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
+IPAddress dns1(8, 8, 8, 8);
+IPAddress dns2(1, 1, 1, 1);
 
 SoftwareSerial rs485Serial(2, 0);
 ESP8266WebServer server(80);
@@ -34,7 +36,7 @@ String diagMsg = "San sang";
 struct DayRec {
   uint8_t day;
   uint8_t month;
-  uint16_t kwh10; // Luu x10 (vd: 12.5 kWh -> 125)
+  uint16_t kwh10;
 };
 
 struct SavedData {
@@ -42,7 +44,7 @@ struct SavedData {
   uint8_t full;
   uint8_t meter;
   uint8_t pct;
-  DayRec hist[30]; // 30 ngay gan nhat (hist[29] la hom nay)
+  DayRec hist[30];
 };
 
 SavedData store;
@@ -70,36 +72,37 @@ void initStore() {
 
 void updateHistory30Days(float todayVal) {
   if (!grwOk || todayVal < 0) return;
-  time_t now = time(nullptr);
-  if (now < 1700000000) return; // Cho dong bo gio NTP xong moi ghi
-
-  struct tm* ti = localtime(&now);
-  uint8_t d = ti->tm_mday;
-  uint8_t m = ti->tm_mon + 1;
   uint16_t val10 = (uint16_t)round(todayVal * 10.0f);
 
+  time_t now = time(nullptr);
+  uint8_t d = 0, m = 0;
+  if (now >= 1700000000) {
+    struct tm* ti = localtime(&now);
+    d = ti->tm_mday;
+    m = ti->tm_mon + 1;
+  }
+
   bool changed = false;
-  if (store.hist[29].day == 0 && store.hist[29].month == 0) {
-    store.hist[29] = {d, m, val10};
+  if (store.hist[29].day == 0 && d > 0) {
+    store.hist[29].day = d;
+    store.hist[29].month = m;
     changed = true;
-  } else if (store.hist[29].day != d || store.hist[29].month != m) {
-    // Sang ngay moi -> dich mang sang trai 1 o
+  }
+
+  if (d > 0 && store.hist[29].day > 0 && (store.hist[29].day != d || store.hist[29].month != m)) {
     for (int i = 0; i < 29; i++) {
       store.hist[i] = store.hist[i + 1];
     }
-    // Dau ngay moi neu Growatt chua reset eToday ve 0 thi tam ghi 0
     uint16_t initToday = (val10 < store.hist[28].kwh10) ? val10 : 0;
     store.hist[29] = {d, m, initToday};
     changed = true;
   } else {
-    // Trong cung ngay -> cap nhat gia tri cao nhat
     if (val10 > store.hist[29].kwh10) {
       store.hist[29].kwh10 = val10;
       changed = true;
     }
   }
 
-  // Ghi xuong Flash moi 10 phut (hoac khi sang ngay moi) de bao ve tuoi tho Flash
   if (changed && (millis() - lastSaveHist >= 600000UL || lastSaveHist == 0)) {
     lastSaveHist = millis();
     commitStore();
@@ -425,8 +428,9 @@ void setup() {
 
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
-  WiFi.config(local_IP, gateway, subnet);
+  WiFi.config(local_IP, gateway, subnet, dns1, dns2);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  configTime(7 * 3600, 0, "pool.ntp.org", "google.com", "time.nist.gov");
 
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
@@ -435,7 +439,6 @@ void setup() {
 
   if (WiFi.status() == WL_CONNECTED) {
     digitalWrite(LED_RED, HIGH);
-    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
   }
 
   server.on("/", handleRoot);
