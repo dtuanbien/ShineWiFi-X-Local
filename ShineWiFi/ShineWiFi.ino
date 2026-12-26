@@ -1,37 +1,27 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <SoftwareSerial.h>
-#include <Updater.h>
 #include <EEPROM.h>
+#include <Updater.h>
 
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine";
+const char* AP_SSID = "Growatt-Shine-Phu";
 const char* AP_PASS = "12345678";
 
 IPAddress local_IP(192, 168, 1, 15);
 IPAddress gateway(192, 168, 1, 1);
 IPAddress subnet(255, 255, 255, 0);
 
-// --- CAU HINH CHAN RS485 CHUAN (TX1 = GPIO2, IO0 = GPIO0) ---
 SoftwareSerial rs485Serial(2, 0);
 ESP8266WebServer server(80);
 
 #define LED_RED 16
-#define EEPROM_MAGIC 0xA55A
-
-struct SavedSettings {
-  uint16_t magic;
-  uint8_t fullExport;
-  uint8_t useMeter;
-  int16_t limitPct;
-};
 
 unsigned long lastPoll = 0;
 
-bool grwOk = false;
-bool prevGrwOk = false;
+bool grwOk = false, prevGrwOk = false;
 uint16_t grwStatus = 0;
 float pvW = 0, pv1W = 0, vpv1 = 0, ipv1 = 0, pv2W = 0, vpv2 = 0, ipv2 = 0;
 float acW = 0, vac = 0, iac = 0, fac = 0, tempC = 0, eToday = 0, eTotal = 0;
@@ -39,29 +29,27 @@ bool fullExport = false, useMeter = true;
 int limitPct = 10;
 String diagMsg = "San sang";
 
-void saveSettingsToFlash() {
-  SavedSettings s;
-  s.magic = EEPROM_MAGIC;
-  s.fullExport = fullExport ? 1 : 0;
-  s.useMeter = useMeter ? 1 : 0;
-  s.limitPct = (int16_t)constrain(limitPct, 0, 100);
-  EEPROM.put(0, s);
+struct SavedCfg {
+  uint8_t magic;
+  uint8_t full;
+  uint8_t meter;
+  uint8_t pct;
+};
+
+void saveCfgFlash() {
+  SavedCfg c = {0xA5, (uint8_t)(fullExport ? 1 : 0), (uint8_t)(useMeter ? 1 : 0), (uint8_t)limitPct};
+  EEPROM.put(0, c);
   EEPROM.commit();
 }
 
-void loadSettingsFromFlash() {
-  SavedSettings s;
-  EEPROM.get(0, s);
-  if (s.magic == EEPROM_MAGIC) {
-    fullExport = (s.fullExport == 1);
-    useMeter = (s.useMeter == 1);
-    limitPct = constrain((int)s.limitPct, 0, 100);
-    diagMsg = "Da tai cau hinh tu bo nho (" + String(limitPct) + "%)";
-  } else {
-    fullExport = false;
-    useMeter = true;
-    limitPct = 10;
-    saveSettingsToFlash();
+void loadCfgFlash() {
+  EEPROM.begin(64);
+  SavedCfg c;
+  EEPROM.get(0, c);
+  if (c.magic == 0xA5 && c.pct <= 100) {
+    fullExport = (c.full == 1);
+    useMeter = (c.meter == 1);
+    limitPct = c.pct;
   }
 }
 
@@ -145,18 +133,18 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
   return (rCrc == modbusCRC(rx, 6) && rx[0] == id && rx[1] == 0x06);
 }
 
-bool applySettingsToInverter(bool full, bool meter, int pct) {
+bool applySavedToGrowatt() {
   bool ok = true;
-  if (meter) {
-    ok &= mbWriteSingle(1, 122, full ? 0 : 1);
+  if (useMeter) {
+    ok &= mbWriteSingle(1, 122, fullExport ? 0 : 1);
     delay(50);
-    ok &= mbWriteSingle(1, 123, full ? 1000 : (uint16_t)(pct * 10));
+    ok &= mbWriteSingle(1, 123, fullExport ? 1000 : (uint16_t)(limitPct * 10));
     delay(50);
     ok &= mbWriteSingle(1, 3, 100);
   } else {
     mbWriteSingle(1, 122, 0);
     delay(50);
-    ok &= mbWriteSingle(1, 3, full ? 100 : (uint16_t)pct);
+    ok &= mbWriteSingle(1, 3, fullExport ? 100 : (uint16_t)limitPct);
   }
   return ok;
 }
@@ -196,11 +184,10 @@ void pollGrowatt() {
     delay(40);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
-    // Tu dong nap lai cau hinh da luu khi bien tan vua thuc day buoi sang
     if (!prevGrwOk) {
-      delay(60);
-      if (applySettingsToInverter(fullExport, useMeter, limitPct)) {
-        diagMsg = "Tu dong nap lai cau hinh da luu (" + String(limitPct) + "%)";
+      delay(50);
+      if (applySavedToGrowatt()) {
+        diagMsg = "Tu dong nap lai cau hinh da luu";
       }
     }
     prevGrwOk = true;
@@ -211,7 +198,6 @@ void pollGrowatt() {
 }
 
 void handleStatus() {
-  server.sendHeader("Access-Control-Allow-Origin", "*");
   String staIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Dang ket noi...";
   String rssiStr = (WiFi.status() == WL_CONNECTED) ? (" (" + String(WiFi.RSSI()) + "dBm)") : "";
   String j = "{";
@@ -242,25 +228,19 @@ void handleStatus() {
 }
 
 void handleControl() {
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  bool full = server.hasArg("full") && server.arg("full") == "1";
-  bool meter = server.hasArg("meter") && server.arg("meter") == "1";
-  int pct = server.hasArg("pct") ? constrain(server.arg("pct").toInt(), 0, 100) : limitPct;
+  fullExport = server.hasArg("full") && server.arg("full") == "1";
+  useMeter = server.hasArg("meter") && server.arg("meter") == "1";
+  if (server.hasArg("pct")) limitPct = constrain(server.arg("pct").toInt(), 0, 100);
 
-  // Luon luu vao Flash (EEPROM) ke ca khi bien tan dang ngu ban dem
-  fullExport = full;
-  useMeter = meter;
-  limitPct = pct;
-  saveSettingsToFlash();
-
-  bool ok = applySettingsToInverter(full, meter, pct);
+  saveCfgFlash();
+  bool ok = applySavedToGrowatt();
 
   if (ok) {
-    diagMsg = full ? "Da luu Flash & bat Hoa Luoi 100%" : ("Da luu Flash: " + String(pct) + "% (" + String(pct * 50) + "W)");
+    diagMsg = fullExport ? "Da bat Hoa Luoi 100%" : ("Da luu gioi han: " + String(limitPct) + "% (" + String(limitPct * 50) + "W)");
     server.send(200, "text/plain", "Da luu!\n" + diagMsg);
   } else {
-    diagMsg = "Da luu Flash (se tu nap khi PV co dien)";
-    server.send(200, "text/plain", "Da luu Flash!\nBien tan dang ngu, se tu nap khi co nang.");
+    diagMsg = "Da luu Flash (cho bien tan online)";
+    server.send(200, "text/plain", "Da luu vao bo nho!\n" + diagMsg);
   }
 }
 
@@ -362,9 +342,7 @@ void setup() {
   pinMode(LED_RED, OUTPUT);
   digitalWrite(LED_RED, LOW);
 
-  EEPROM.begin(64);
-  loadSettingsFromFlash();
-
+  loadCfgFlash();
   rs485Serial.begin(9600);
   delay(200);
 
@@ -402,6 +380,7 @@ void setup() {
       Update.end(true);
     }
   });
+  server.enableCORS(true);
   server.begin();
 }
 
