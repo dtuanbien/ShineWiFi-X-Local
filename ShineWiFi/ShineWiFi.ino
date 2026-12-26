@@ -2,6 +2,7 @@
 #include <ESP8266WebServer.h>
 #include <SoftwareSerial.h>
 #include <EEPROM.h>
+#include <time.h>
 #include <Updater.h>
 
 const char* WIFI_SSID = "TUAN BIEN";
@@ -20,6 +21,7 @@ ESP8266WebServer server(80);
 #define LED_RED 16
 
 unsigned long lastPoll = 0;
+unsigned long lastSaveHist = 0;
 
 bool grwOk = false, prevGrwOk = false;
 uint16_t grwStatus = 0;
@@ -29,27 +31,78 @@ bool fullExport = false, useMeter = true;
 int limitPct = 10;
 String diagMsg = "San sang";
 
-struct SavedCfg {
+struct DayRec {
+  uint8_t day;
+  uint8_t month;
+  uint16_t kwh10; // Luu x10 (vd: 12.5 kWh -> 125)
+};
+
+struct SavedData {
   uint8_t magic;
   uint8_t full;
   uint8_t meter;
   uint8_t pct;
+  DayRec hist[30]; // 30 ngay gan nhat (hist[29] la hom nay)
 };
 
-void saveCfgFlash() {
-  SavedCfg c = {0xA5, (uint8_t)(fullExport ? 1 : 0), (uint8_t)(useMeter ? 1 : 0), (uint8_t)limitPct};
-  EEPROM.put(0, c);
+SavedData store;
+
+void commitStore() {
+  EEPROM.put(0, store);
   EEPROM.commit();
 }
 
-void loadCfgFlash() {
-  EEPROM.begin(64);
-  SavedCfg c;
-  EEPROM.get(0, c);
-  if (c.magic == 0xA5 && c.pct <= 100) {
-    fullExport = (c.full == 1);
-    useMeter = (c.meter == 1);
-    limitPct = c.pct;
+void initStore() {
+  EEPROM.begin(512);
+  EEPROM.get(0, store);
+  if (store.magic != 0xA6 || store.pct > 100) {
+    memset(&store, 0, sizeof(store));
+    store.magic = 0xA6;
+    store.full = 0;
+    store.meter = 1;
+    store.pct = 10;
+    commitStore();
+  }
+  fullExport = (store.full == 1);
+  useMeter = (store.meter == 1);
+  limitPct = store.pct;
+}
+
+void updateHistory30Days(float todayVal) {
+  if (!grwOk || todayVal < 0) return;
+  time_t now = time(nullptr);
+  if (now < 1700000000) return; // Cho dong bo gio NTP xong moi ghi
+
+  struct tm* ti = localtime(&now);
+  uint8_t d = ti->tm_mday;
+  uint8_t m = ti->tm_mon + 1;
+  uint16_t val10 = (uint16_t)round(todayVal * 10.0f);
+
+  bool changed = false;
+  if (store.hist[29].day == 0 && store.hist[29].month == 0) {
+    store.hist[29] = {d, m, val10};
+    changed = true;
+  } else if (store.hist[29].day != d || store.hist[29].month != m) {
+    // Sang ngay moi -> dich mang sang trai 1 o
+    for (int i = 0; i < 29; i++) {
+      store.hist[i] = store.hist[i + 1];
+    }
+    // Dau ngay moi neu Growatt chua reset eToday ve 0 thi tam ghi 0
+    uint16_t initToday = (val10 < store.hist[28].kwh10) ? val10 : 0;
+    store.hist[29] = {d, m, initToday};
+    changed = true;
+  } else {
+    // Trong cung ngay -> cap nhat gia tri cao nhat
+    if (val10 > store.hist[29].kwh10) {
+      store.hist[29].kwh10 = val10;
+      changed = true;
+    }
+  }
+
+  // Ghi xuong Flash moi 10 phut (hoac khi sang ngay moi) de bao ve tuoi tho Flash
+  if (changed && (millis() - lastSaveHist >= 600000UL || lastSaveHist == 0)) {
+    lastSaveHist = millis();
+    commitStore();
   }
 }
 
@@ -184,6 +237,8 @@ void pollGrowatt() {
     delay(40);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
+    updateHistory30Days(eToday);
+
     if (!prevGrwOk) {
       delay(50);
       if (applySavedToGrowatt()) {
@@ -222,8 +277,16 @@ void handleStatus() {
   j += "\"meter\":" + String(useMeter ? "true" : "false") + ",";
   j += "\"staIp\":\"" + staIp + rssiStr + "\",";
   j += "\"apIp\":\"" + WiFi.softAPIP().toString() + "\",";
-  j += "\"msg\":\"" + diagMsg + "\"";
-  j += "}";
+  j += "\"msg\":\"" + diagMsg + "\",";
+  j += "\"hist\":[";
+  for (int i = 0; i < 30; i++) {
+    if (i > 0) j += ",";
+    char dt[12];
+    if (store.hist[i].day > 0) snprintf(dt, sizeof(dt), "%02d/%02d", store.hist[i].day, store.hist[i].month);
+    else strcpy(dt, "--/--");
+    j += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(store.hist[i].kwh10 * 0.1f, 1) + "}";
+  }
+  j += "]}";
   server.send(200, "application/json", j);
 }
 
@@ -232,7 +295,11 @@ void handleControl() {
   useMeter = server.hasArg("meter") && server.arg("meter") == "1";
   if (server.hasArg("pct")) limitPct = constrain(server.arg("pct").toInt(), 0, 100);
 
-  saveCfgFlash();
+  store.full = fullExport ? 1 : 0;
+  store.meter = useMeter ? 1 : 0;
+  store.pct = (uint8_t)limitPct;
+  commitStore();
+
   bool ok = applySavedToGrowatt();
 
   if (ok) {
@@ -269,7 +336,7 @@ void handleUpdatePage() {
   u += F("btn.disabled=true;bar.style.display='block';st.innerText='Dang nap: 0%';");
   u += F("let fd=new FormData();fd.append('update',f);let x=new XMLHttpRequest();x.open('POST','/update',true);");
   u += F("x.upload.onprogress=e=>{if(e.lengthComputable){let p=Math.round(e.loaded*100/e.total);fill.style.width=p+'%';st.innerText='Dang nap: '+p+'%';}};");
-  u += F("x.onload=()=>{if(x.status==200){st.style.color='#4ade80';let sec=8;let tm=setInterval(()=>{st.innerText='Nap thanh cong! Tu dong ve trang chinh sau '+sec+'s...';sec--;if(sec<0){clearInterval(tm);location.href='/';}},1000);}else{st.innerText='Loi nap OTA!';btn.disabled=false;}};");
+  u += F("x.onload=()=>{if(x.status==200){st.style.color='#4ade80';let sec=7;let tm=setInterval(()=>{st.innerText='Nap thanh cong! Tu dong ve trang chinh sau '+sec+'s...';sec--;if(sec<0){clearInterval(tm);location.href='/';}},1000);}else{st.innerText='Loi nap OTA!';btn.disabled=false;}};");
   u += F("x.onerror=()=>{st.innerText='Mat ket noi khi nap!';btn.disabled=false;};x.send(fd);}");
   u += F("</script></body></html>");
   server.send(200, "text/html", u);
@@ -277,13 +344,13 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(5000);
+  h.reserve(6500);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
   h += F(".hdr{text-align:center;color:#38bdf8;font-weight:800;font-size:16px;letter-spacing:.5px;margin:4px 0 12px}");
   h += F(".card{background:#111827;border:1px solid #1e293b;border-radius:14px;padding:14px;margin-bottom:12px}");
-  h += F(".ttl{font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:10px}");
+  h += F(".ttl{font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:10px;display:flex;justify-content:space-between}");
   h += F(".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}");
   h += F(".box{background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center}");
   h += F(".v-pv{font-size:24px;font-weight:800;color:#f59e0b}.v-ac{font-size:24px;font-weight:800;color:#22c55e}");
@@ -295,6 +362,11 @@ void handleRoot() {
   h += F(".ctrl-row{display:flex;align-items:center;gap:8px;margin-top:8px}");
   h += F("input[type=number]{width:72px;padding:8px;border-radius:8px;border:1px solid #334155;background:#0b1222;color:#fff;font-size:15px;font-weight:700;text-align:center}");
   h += F("button{background:#0284c7;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-weight:700;font-size:14px;cursor:pointer}");
+  h += F(".chart{display:flex;align-items:flex-end;gap:3px;height:110px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 6px 6px;overflow-x:auto}");
+  h += F(".bar-col{flex:1;min-width:14px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer}");
+  h += F(".bar-val{width:100%;background:linear-gradient(180deg,#38bdf8,#0284c7);border-radius:3px 3px 0 0;min-height:2px;transition:height .3s}");
+  h += F(".bar-col:last-child .bar-val{background:linear-gradient(180deg,#4ade80,#16a34a)}");
+  h += F(".bar-lbl{font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px}");
   h += F("</style></head><body>");
   h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
   h += F("<div class='card'><div class='grid'>");
@@ -303,6 +375,8 @@ void handleRoot() {
   h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
   h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
   h += F("</div></div>");
+  h += F("<div class='card'><div class='ttl'><span>SAN LUONG 30 NGAY</span><span id='selDay' style='color:#38bdf8'>Bam cot xem chi tiet</span></div>");
+  h += F("<div class='chart' id='chart30'></div></div>");
   h += F("<div class='card'><div class='ttl'>DAN PIN MAT TROI (PV1 & PV2)</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>PV1:</span><b id='pv1'>-- V | -- A | -- W</b></div>");
   h += F("<div class='row'><span style='color:#94a3b8'>PV2:</span><b id='pv2'>-- V | -- A | -- W</b></div></div>");
@@ -320,6 +394,9 @@ void handleRoot() {
   h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
+  h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
+  h += F("arr.forEach(x=>{let pct=Math.round(x.v*100/mx);html+=`<div class='bar-col' onclick=\"document.getElementById('selDay').innerText='Ngay ${x.d}: ${x.v.toFixed(1)} kWh'\"><div class='bar-val' style='height:${pct}%'></div><div class='bar-lbl'>${x.d}</div></div>`;});");
+  h += F("document.getElementById('chart30').innerHTML=html;}");
   h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
   h += F("document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';");
   h += F("document.getElementById('acW').innerText=Math.round(d.acW)+' W';");
@@ -330,7 +407,7 @@ void handleRoot() {
   h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
   h += F("document.getElementById('stInfo').innerText=d.tempC.toFixed(1)+' C | Code: '+d.status+(d.ok?'':' (Mat ket noi)');");
   h += F("document.getElementById('staIp').innerText=d.staIp;document.getElementById('apIp').innerText=d.apIp;");
-  h += F("document.getElementById('msg').innerText=d.msg;");
+  h += F("document.getElementById('msg').innerText=d.msg;renderChart(d.hist);");
   h += F("if(!initDone){document.getElementById('chkFull').checked=d.full;document.getElementById('chkMeter').checked=d.meter;document.getElementById('pctIn').value=d.pct;updW();initDone=true;}");
   h += F("});}");
   h += F("function saveCtrl(){let f=document.getElementById('chkFull').checked?1:0;let m=document.getElementById('chkMeter').checked?1:0;let p=document.getElementById('pctIn').value;updW();fetch('/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t.replace('\\n',' - ');alert(t);});}");
@@ -342,7 +419,7 @@ void setup() {
   pinMode(LED_RED, OUTPUT);
   digitalWrite(LED_RED, LOW);
 
-  loadCfgFlash();
+  initStore();
   rs485Serial.begin(9600);
   delay(200);
 
@@ -358,6 +435,7 @@ void setup() {
 
   if (WiFi.status() == WL_CONNECTED) {
     digitalWrite(LED_RED, HIGH);
+    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
   }
 
   server.on("/", handleRoot);
