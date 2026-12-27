@@ -4,7 +4,6 @@
 #include <EEPROM.h>
 #include <time.h>
 #include <Updater.h>
-#include <math.h>
 
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
@@ -25,20 +24,13 @@ ESP8266WebServer server(80);
 
 unsigned long lastPoll = 0;
 unsigned long lastSaveHist = 0;
-uint8_t pollSlot = 0;
 
 bool grwOk = false, prevGrwOk = false;
-bool cdmOk = false;
 uint16_t grwStatus = 0;
-
-uint8_t cdmIdHit = 0;
-uint8_t cdmFuncHit = 0x04;
-uint16_t cdmRegHit = 0x000C;
-uint8_t cdmSwapHit = 0;
-
 float pvW = 0, pv1W = 0, vpv1 = 0, ipv1 = 0, pv2W = 0, vpv2 = 0, ipv2 = 0;
 float acW = 0, vac = 0, iac = 0, fac = 0, tempC = 0, eToday = 0, eTotal = 0;
 float gridW = 0, loadW = 0;
+bool meterOk = false;
 bool fullExport = false, useMeter = true;
 int limitPct = 10;
 String diagMsg = "San sang";
@@ -150,7 +142,7 @@ bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_
   size_t idx = 0;
   size_t expected = 5 + count * 2;
   unsigned long t0 = millis();
-  while (millis() - t0 < 400) {
+  while (millis() - t0 < 450) {
     while (rs485Serial.available() && idx < sizeof(rx)) {
       rx[idx++] = rs485Serial.read();
       t0 = millis();
@@ -187,7 +179,7 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
   uint8_t rx[16];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (millis() - t0 < 400) {
+  while (millis() - t0 < 450) {
     while (rs485Serial.available() && idx < sizeof(rx)) {
       rx[idx++] = rs485Serial.read();
     }
@@ -213,89 +205,6 @@ bool applySavedToGrowatt() {
     ok &= mbWriteSingle(1, 3, fullExport ? 100 : (uint16_t)limitPct);
   }
   return ok;
-}
-
-float regsToFloat(uint16_t r0, uint16_t r1, uint8_t swap) {
-  uint32_t raw = swap ? (((uint32_t)r1 << 16) | r0) : (((uint32_t)r0 << 16) | r1);
-  float f;
-  memcpy(&f, &raw, sizeof(float));
-  return f;
-}
-
-bool validPowerFloat(float p) {
-  return isfinite(p) && fabs(p) > 0.01f && fabs(p) < 50000.0f;
-}
-
-bool probeCdmOnce(uint8_t id, uint8_t func, uint16_t reg, uint8_t swap, float* outW) {
-  uint16_t regs[2];
-  if (!mbRead(id, func, reg, 2, regs)) return false;
-  float p = regsToFloat(regs[0], regs[1], swap);
-  if (validPowerFloat(p)) {
-    *outW = p;
-    return true;
-  }
-  return false;
-}
-
-bool discoverCdm120() {
-  const uint8_t ids[] = {2, 3, 4, 5, 6, 7, 8, 1};
-  const uint8_t funcs[] = {0x04, 0x03};
-  const uint16_t regs[] = {0x000C, 0x000E, 0x0034};
-
-  for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
-    uint8_t id = ids[i];
-    for (size_t f = 0; f < sizeof(funcs) / sizeof(funcs[0]); f++) {
-      for (size_t r = 0; r < sizeof(regs) / sizeof(regs[0]); r++) {
-        uint16_t buf[2];
-        if (mbRead(id, funcs[f], regs[r], 2, buf)) {
-          for (uint8_t sw = 0; sw <= 1; sw++) {
-            float p = regsToFloat(buf[0], buf[1], sw);
-            if (isfinite(p) && fabs(p) < 50000.0f) {
-              cdmIdHit = id;
-              cdmFuncHit = funcs[f];
-              cdmRegHit = regs[r];
-              cdmSwapHit = sw;
-              gridW = p;
-              cdmOk = true;
-              loadW = fmaxf(0.0f, acW - gridW);
-              diagMsg = "Do thay CDM120 ID " + String(id) + " reg 0x" + String(regs[r], HEX);
-              return true;
-            }
-          }
-        }
-        server.handleClient();
-        delay(15);
-      }
-    }
-  }
-  cdmIdHit = 0;
-  cdmOk = false;
-  gridW = 0.0f;
-  loadW = 0.0f;
-  return false;
-}
-
-void pollCdm120() {
-  float p = 0.0f;
-  if (cdmIdHit > 0 && probeCdmOnce(cdmIdHit, cdmFuncHit, cdmRegHit, cdmSwapHit, &p)) {
-    gridW = p;
-    cdmOk = true;
-    loadW = fmaxf(0.0f, acW - gridW);
-    return;
-  }
-  if (cdmIdHit > 0) {
-    uint16_t buf[2];
-    if (mbRead(cdmIdHit, cdmFuncHit, cdmRegHit, 2, buf)) {
-      float z = regsToFloat(buf[0], buf[1], cdmSwapHit);
-      if (isfinite(z) && fabs(z) < 50000.0f) {
-        gridW = z;
-        cdmOk = true;
-        loadW = fmaxf(0.0f, acW - gridW);
-        return;
-      }
-    }
-  }
-  discoverCdm120();
 }
 
 void pollGrowatt() {
@@ -330,15 +239,27 @@ void pollGrowatt() {
     eToday = dayRaw * 0.1f;
     eTotal = totRaw * 0.1f;
 
-    delay(25);
+    delay(30);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
-    if (cdmOk) loadW = fmaxf(0.0f, acW - gridW);
+    // Doc chuan Growatt Protocol V1.39 Input Reg 1037-1042 (SDM120CT Meter)
+    meterOk = false;
+    delay(30);
+    if (mbRead(1, 0x04, 1037, 6, r)) {
+      uint32_t pToUser = ((uint32_t)r[0] << 16) | r[1]; // Reg 1037-1038: Lay luoi (0.1W)
+      uint32_t pToGrid = ((uint32_t)r[2] << 16) | r[3]; // Reg 1039-1040: Day luoi (0.1W)
+      uint32_t pLoad   = ((uint32_t)r[4] << 16) | r[5]; // Reg 1041-1042: Tai nha (0.1W)
+      if (pToUser > 0 || pToGrid > 0 || pLoad > 0) {
+        meterOk = true;
+        gridW = (pToGrid > 0) ? -(pToGrid * 0.1f) : (pToUser * 0.1f);
+        loadW = (pLoad > 0) ? (pLoad * 0.1f) : max(0.0f, acW + gridW);
+      }
+    }
 
     updateHistory30Days(eToday);
 
     if (!prevGrwOk) {
-      delay(40);
+      delay(50);
       if (applySavedToGrowatt()) {
         diagMsg = "Tu dong nap lai cau hinh da luu";
       }
@@ -350,14 +271,6 @@ void pollGrowatt() {
   prevGrwOk = false;
 }
 
-void handleRediscover() {
-  bool ok = discoverCdm120();
-  String out = ok
-    ? ("OK ID=" + String(cdmIdHit) + " F=0x" + String(cdmFuncHit, HEX) + " REG=0x" + String(cdmRegHit, HEX) + " SWAP=" + String(cdmSwapHit) + " W=" + String(gridW, 1))
-    : "KHONG TIM THAY CDM120";
-  server.send(200, "text/plain", out);
-}
-
 void handleStatus() {
   String staIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Dang ket noi...";
   String rssiStr = (WiFi.status() == WL_CONNECTED) ? (" (" + String(WiFi.RSSI()) + "dBm)") : "";
@@ -366,8 +279,6 @@ void handleStatus() {
 
   String j = "{";
   j += "\"ok\":" + String(grwOk ? "true" : "false") + ",";
-  j += "\"cdmOk\":" + String(cdmOk ? "true" : "false") + ",";
-  j += "\"cdmId\":" + String(cdmIdHit) + ",";
   j += "\"status\":" + String(grwStatus) + ",";
   j += "\"pvW\":" + String(pvW, 1) + ",";
   j += "\"pv1W\":" + String(pv1W, 1) + ",";
@@ -377,6 +288,7 @@ void handleStatus() {
   j += "\"vpv2\":" + String(vpv2, 1) + ",";
   j += "\"ipv2\":" + String(ipv2, 1) + ",";
   j += "\"acW\":" + String(acW, 1) + ",";
+  j += "\"meterOk\":" + String(meterOk ? "true" : "false") + ",";
   j += "\"gridW\":" + String(gridW, 1) + ",";
   j += "\"loadW\":" + String(loadW, 1) + ",";
   j += "\"vac\":" + String(vac, 1) + ",";
@@ -459,7 +371,7 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(9800);
+  h.reserve(9600);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
@@ -492,7 +404,9 @@ void handleRoot() {
   h += F("<line x1='84' y1='116' x2='144' y2='116' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
   h += F("<line x1='216' y1='116' x2='276' y2='116' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
   h += F("<line id='lnPv' x1='180' y1='52' x2='180' y2='82' stroke='none'/>");
+  h += F("<line id='lnImp' x1='84' y1='116' x2='144' y2='116' stroke='none'/>");
   h += F("<line id='lnExp' x1='144' y1='116' x2='84' y2='116' stroke='none'/>");
+  h += F("<line id='lnHome' x1='216' y1='116' x2='276' y2='116' stroke='none'/>");
   h += F("<text id='svPv' x='180' y='18' fill='#fbbf24' font-size='13' font-weight='800' text-anchor='middle'>Ppv: 0 W</text>");
   h += F("<circle cx='189' cy='31' r='6' fill='none' stroke='#f59e0b' stroke-width='1.5'/>");
   h += F("<path d='M163 48 L171 33 L189 33 L197 48 Z M167 40 L193 40 M176 33 L174 48 M184 33 L186 48' fill='none' stroke='#f59e0b' stroke-width='1.6'/>");
@@ -503,14 +417,14 @@ void handleRoot() {
   h += F("<circle cx='184' cy='121' r='1.5' fill='#f97316'/>");
   h += F("<path d='M52 132 L58 102 L64 132 M47 110 L69 110 M49 118 L67 118 M54 110 L62 118 M62 110 L54 118' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round'/>");
   h += F("<text id='svAc' x='58' y='152' fill='#fb923c' font-size='13' font-weight='800' text-anchor='middle'>0 W</text>");
-  h += F("<path d='M286 115 L302 101 L318 115 M291 112 L291 131 L313 131 L313 112' fill='none' stroke='#64748b' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>");
-  h += F("<path d='M303 114 L299 121 L304 121 L301 128' fill='none' stroke='#64748b' stroke-width='1.6'/>");
-  h += F("<text id='svLoad' x='302' y='152' fill='#64748b' font-size='12' font-weight='700' text-anchor='middle'>Tai nha: -- W</text>");
+  h += F("<path d='M286 115 L302 101 L318 115 M291 112 L291 131 L313 131 L313 112' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>");
+  h += F("<path d='M303 114 L299 121 L304 121 L301 128' fill='none' stroke='#f97316' stroke-width='1.6'/>");
+  h += F("<text id='svLoad' x='302' y='152' fill='#cbd5e1' font-size='12' font-weight='700' text-anchor='middle'>Tai nha: -- W</text>");
   h += F("<text id='svSt' x='180' y='184' fill='#38bdf8' font-size='11' font-weight='800' letter-spacing='.5' text-anchor='middle'>GROWATT MIN 5000TL-X</text>");
   h += F("</svg></div>");
   h += F("<div class='card'><div class='grid'>");
   h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>PV</div></div>");
-  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>Phat AC</div></div>");
+  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub' id='acSub'>Luoi (Meter)</div></div>");
   h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
   h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
   h += F("</div></div>");
@@ -519,7 +433,7 @@ void handleRoot() {
   h += F("<div class='card'><div class='ttl'>DAN PIN MAT TROI (PV1 & PV2)</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>PV1:</span><b id='pv1'>-- V | -- A | -- W</b></div>");
   h += F("<div class='row'><span style='color:#94a3b8'>PV2:</span><b id='pv2'>-- V | -- A | -- W</b></div></div>");
-  h += F("<div class='card'><div class='ttl'><span>LUOI DIEN AC & NHIET DO</span><button style='padding:4px 10px;font-size:11px' onclick='rediscover()'>Do lai tai</button></div>");
+  h += F("<div class='card'><div class='ttl'>LUOI DIEN AC & NHIET DO</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>AC:</span><b id='acInfo'>-- V | -- A | -- Hz</b></div>");
   h += F("<div class='row'><span style='color:#94a3b8'>Nhiet Do / Trang Thai:</span><b id='stInfo'>-- C | Code: --</b></div></div>");
   h += F("<div class='card'><div class='ttl'>CHE DO HOA LUOI & BAM TAI</div>");
@@ -536,18 +450,30 @@ void handleRoot() {
   h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
   h += F("arr.forEach(x=>{let pct=Math.round(x.v*100/mx);html+=`<div class='bar-col' onclick=\"document.getElementById('selDay').innerText='Ngay ${x.d}: ${x.v.toFixed(1)} kWh'\"><div class='bar-val' style='height:${pct}%'></div><div class='bar-lbl'>${x.d}</div></div>`;});");
   h += F("document.getElementById('chart30').innerHTML=html;}");
-  h += F("function rediscover(){fetch('/api/rediscover').then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t;alert(t);});}");
   h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
   h += F("let pv=Math.round(d.pvW),ac=Math.round(d.acW),gw=Math.round(d.gridW),lw=Math.round(d.loadW);");
-  h += F("let gridVal=d.cdmOk?gw:ac,aTxt=(Math.abs(gridVal)>10?gridVal+' W':'0 W');");
   h += F("document.getElementById('pvW').innerText=pv+' W';document.getElementById('svPv').textContent='Ppv: '+pv+' W';");
-  h += F("document.getElementById('acW').innerText=ac+' W';document.getElementById('svAc').textContent=aTxt;");
-  h += F("document.getElementById('svLoad').textContent=d.cdmOk?('Tai nha: '+lw+' W'):'Tai nha: -- W';");
   h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';");
   h += F("document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';");
   h += F("document.getElementById('svSt').textContent=d.ok?'GROWATT MIN 5000TL-X':'MAT KET NOI RS485';");
   h += F("document.getElementById('lnPv').setAttribute('class',pv>10?'flow-line':'');");
-  h += F("document.getElementById('lnExp').setAttribute('class',Math.abs(gridVal)>10?'flow-line':'');");
+  h += F("if(d.meterOk){");
+  h += F("  let gTxt=gw+' W';");
+  h += F("  document.getElementById('acW').innerText=gTxt;");
+  h += F("  document.getElementById('svAc').textContent=gTxt;");
+  h += F("  document.getElementById('svLoad').textContent='Tai nha: '+lw+' W';");
+  h += F("  document.getElementById('lnExp').setAttribute('class',gw<-10?'flow-line':'');");
+  h += F("  document.getElementById('lnImp').setAttribute('class',gw>10?'flow-line':'');");
+  h += F("  document.getElementById('lnHome').setAttribute('class',lw>10?'flow-line':'');");
+  h += F("}else{");
+  h += F("  let aTxt=(ac>10?'-'+ac+' W':'0 W');");
+  h += F("  document.getElementById('acW').innerText=aTxt;");
+  h += F("  document.getElementById('svAc').textContent=aTxt;");
+  h += F("  document.getElementById('svLoad').textContent='Tai nha: -- W';");
+  h += F("  document.getElementById('lnExp').setAttribute('class',ac>10?'flow-line':'');");
+  h += F("  document.getElementById('lnImp').setAttribute('class','');");
+  h += F("  document.getElementById('lnHome').setAttribute('class','');");
+  h += F("}");
   h += F("document.getElementById('pv1').innerText=d.vpv1.toFixed(1)+' V | '+d.ipv1.toFixed(1)+' A | '+Math.round(d.pv1W)+' W';");
   h += F("document.getElementById('pv2').innerText=d.vpv2.toFixed(1)+' V | '+d.ipv2.toFixed(1)+' A | '+Math.round(d.pv2W)+' W';");
   h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
@@ -586,7 +512,6 @@ void setup() {
 
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
-  server.on("/api/rediscover", handleRediscover);
   server.on("/api/ctrl", handleControl);
   server.on("/update", HTTP_GET, handleUpdatePage);
   server.on("/update", HTTP_POST, []() {
@@ -611,14 +536,8 @@ void setup() {
 
 void loop() {
   server.handleClient();
-  if (millis() - lastPoll >= 1500) {
+  if (millis() - lastPoll >= 2000) {
     lastPoll = millis();
-    if (pollSlot == 0) {
-      pollGrowatt();
-      pollSlot = 1;
-    } else {
-      pollCdm120();
-      pollSlot = 0;
-    }
+    pollGrowatt();
   }
 }
