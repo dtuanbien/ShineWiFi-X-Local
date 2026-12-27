@@ -8,7 +8,7 @@
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine-Phu";
+const char* AP_SSID = "Growatt-Shine";
 const char* AP_PASS = "12345678";
 
 IPAddress local_IP(192, 168, 1, 15);
@@ -352,11 +352,13 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(9100);
+  h.reserve(9600);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
-  h += F(".hdr{text-align:center;color:#38bdf8;font-weight:800;font-size:16px;letter-spacing:.5px;margin:4px 0 12px}");
+  h += F(".hdr{display:flex;justify-content:space-between;align-items:center;margin:2px 0 12px}");
+  h += F(".hdr-t{color:#38bdf8;font-weight:800;font-size:15px;letter-spacing:.4px}");
+  h += F(".btn-sen{background:#0284c7;color:#fff;padding:6px 12px;border-radius:10px;text-decoration:none;font-size:12px;font-weight:800;white-space:nowrap}");
   h += F(".card{background:#111827;border:1px solid #1e293b;border-radius:14px;padding:14px;margin-bottom:12px}");
   h += F(".ttl{font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:10px;display:flex;justify-content:space-between}");
   h += F(".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}");
@@ -377,26 +379,31 @@ void handleRoot() {
   h += F("@keyframes dashRight{to{stroke-dashoffset:-24}}");
   h += F(".flow-r{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashRight .65s linear infinite}");
   h += F("</style></head><body>");
-  h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
+  h += F("<div class='hdr'><span class='hdr-t'>GROWATT MIN 5000TL-X LOCAL</span><a href='http://192.168.1.2' class='btn-sen'>Web Sen 4K &nearr;</a></div>");
   h += F("<div class='card' style='padding:14px 8px;background:radial-gradient(circle at center,#17253b 0%,#0b1222 100%)'>");
-  h += F("<svg viewBox='0 0 360 156' width='100%' style='display:block'>");
-  h += F("<line x1='86' y1='72' x2='144' y2='72' stroke='#1e293b' stroke-width='4' stroke-linecap='round'/>");
-  h += F("<line x1='216' y1='72' x2='276' y2='72' stroke='#1e293b' stroke-width='4' stroke-linecap='round'/>");
-  h += F("<line id='lnPv' x1='86' y1='72' x2='144' y2='72' stroke='none'/>");
-  h += F("<line id='lnGrid' x1='216' y1='72' x2='276' y2='72' stroke='none'/>");
+  h += F("<svg viewBox='0 0 360 166' width='100%' style='display:block'>");
+  h += F("<line x1='86' y1='76' x2='142' y2='76' stroke='#1e293b' stroke-width='4' stroke-linecap='round'/>");
+  h += F("<line x1='218' y1='76' x2='276' y2='76' stroke='#1e293b' stroke-width='4' stroke-linecap='round'/>");
+  h += F("<line id='lnPv' x1='86' y1='76' x2='142' y2='76' stroke='none'/>");
+  h += F("<line id='lnGrid' x1='218' y1='76' x2='276' y2='76' stroke='none'/>");
+  // Mat troi & Tam pin xanh
   h += F("<circle cx='78' cy='24' r='7' fill='#fbbf24'/>");
   h += F("<path d='M78 11 L78 14 M78 34 L78 37 M65 24 L68 24 M88 24 L91 24 M69 15 L71 17 M85 31 L87 33 M87 15 L85 17 M71 31 L69 33' stroke='#fbbf24' stroke-width='1.5' stroke-linecap='round'/>");
-  h += F("<path d='M33 82 L44 54 L70 54 L81 82 Z' fill='#0c4a6e' stroke='#38bdf8' stroke-width='1.8' stroke-linejoin='round'/>");
-  h += F("<path d='M38 68 L76 68 M53 54 L49 82 M61 54 L65 82' stroke='#38bdf8' stroke-width='1.2'/>");
-  h += F("<text id='svPv' x='57' y='105' fill='#38bdf8' font-size='14' font-weight='800' text-anchor='middle'>0 W</text>");
-  h += F("<circle cx='180' cy='72' r='34' fill='none' stroke='#431407' stroke-width='2'/>");
-  h += F("<circle cx='180' cy='72' r='29' fill='#0f172a' stroke='#f97316' stroke-width='2.5'/>");
-  h += F("<rect x='170' y='61' width='20' height='22' rx='2' fill='none' stroke='#cbd5e1' stroke-width='1.6'/>");
-  h += F("<line x1='174' y1='67' x2='186' y2='67' stroke='#f97316' stroke-width='1.5'/>");
-  h += F("<circle cx='184' cy='77' r='1.6' fill='#f97316'/>");
-  h += F("<path d='M294 86 L302 48 L310 86 M288 58 L316 58 M291 68 L313 68 M297 58 L307 68 M307 58 L297 68' fill='none' stroke='#cbd5e1' stroke-width='1.8' stroke-linecap='round'/>");
-  h += F("<text id='svAc' x='302' y='105' fill='#22c55e' font-size='14' font-weight='800' text-anchor='middle'>0 W</text>");
-  h += F("<text id='svSt' x='180' y='142' fill='#38bdf8' font-size='11' font-weight='800' letter-spacing='.5' text-anchor='middle'>GROWATT MIN 5000TL-X</text>");
+  h += F("<path d='M33 84 L44 56 L70 56 L81 84 Z' fill='#0c4a6e' stroke='#38bdf8' stroke-width='1.8' stroke-linejoin='round'/>");
+  h += F("<path d='M38 70 L76 70 M53 56 L49 84 M61 56 L65 84' stroke='#38bdf8' stroke-width='1.2'/>");
+  h += F("<text id='svPv' x='57' y='108' fill='#38bdf8' font-size='14' font-weight='800' text-anchor='middle'>0 W</text>");
+  // Hinh bien tan GROWATT MIN 5K co la xanh o giua (giong anh)
+  h += F("<rect x='144' y='34' width='72' height='84' rx='12' fill='#0f172a' stroke='#ea580c' stroke-width='2.5'/>");
+  h += F("<rect x='155' y='44' width='50' height='52' rx='8' fill='#f8fafc'/>");
+  h += F("<text x='180' y='55' fill='#334155' font-size='7.2' font-weight='900' text-anchor='middle'>GROWATT</text>");
+  h += F("<rect x='161' y='60' width='38' height='22' rx='4' fill='#0f172a'/>");
+  h += F("<path d='M180 64 C185 68 185 74 180 78 C175 74 175 68 180 64 Z' fill='#22c55e'/>");
+  h += F("<rect x='166' y='88' width='28' height='3' rx='1.5' fill='#cbd5e1'/>");
+  h += F("<text x='180' y='109' fill='#fb923c' font-size='8.5' font-weight='800' text-anchor='middle'>MIN 5K</text>");
+  // Tru dien ben phai
+  h += F("<path d='M294 88 L302 50 L310 88 M288 60 L316 60 M291 70 L313 70 M297 60 L307 70 M307 60 L297 70' fill='none' stroke='#cbd5e1' stroke-width='1.8' stroke-linecap='round'/>");
+  h += F("<text id='svAc' x='302' y='108' fill='#22c55e' font-size='14' font-weight='800' text-anchor='middle'>0 W</text>");
+  h += F("<text id='svSt' x='180' y='152' fill='#38bdf8' font-size='11' font-weight='800' letter-spacing='.5' text-anchor='middle'>GROWATT MIN 5000TL-X</text>");
   h += F("</svg></div>");
   h += F("<div class='card'><div class='grid'>");
   h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
@@ -418,7 +425,7 @@ void handleRoot() {
   h += F("<div class='card'><div class='ttl'>THIET LAP WI-FI & THONG SO</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine-Phu</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
   h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.1.15</b></div></div>");
-  h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
+  h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://192.168.1.2' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
   h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
