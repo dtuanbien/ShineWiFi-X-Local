@@ -347,7 +347,7 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(8200);
+  h.reserve(8600);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
@@ -362,9 +362,9 @@ void handleRoot() {
   h += F(".flow3d{background:#0b1222;border:1px solid #1e293b;border-radius:12px;padding:10px 8px;margin-bottom:12px}");
   h += F(".flow-svg{width:100%;max-width:440px;height:auto;display:block;margin:0 auto;overflow:visible}");
   h += F(".f-base{fill:none;stroke-linecap:round;stroke-linejoin:round;opacity:.25}");
-  h += F(".f-stream{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:10 8;animation:fMove 1.1s linear infinite;opacity:0}");
+  h += F(".f-stream{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:9 8;animation:fMove 1.1s linear infinite;opacity:0}");
   h += F(".f-stream.rev{animation-direction:reverse}.f-stream.on{opacity:.96}");
-  h += F("@keyframes fMove{to{stroke-dashoffset:-36}}");
+  h += F("@keyframes fMove{to{stroke-dashoffset:-34}}");
   h += F(".flow-meta{display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;margin-top:6px;padding:0 4px}");
   h += F(".flow-meta b{color:#e2e8f0}");
   h += F(".row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;font-size:14px}");
@@ -381,36 +381,46 @@ void handleRoot() {
   h += F("</style></head><body>");
   h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
   h += F("<div class='card'>");
-  h += F("<div class='flow3d'><svg class='flow-svg' viewBox='0 0 420 220' xmlns='http://www.w3.org/2000/svg'>");
-  h += F("<polygon points='210,206 38,150 210,96 382,150' fill='#0d182b' stroke='#1e345c' stroke-width='1.8'/>");
-  h += F("<polygon points='146,56 210,20 274,56 210,92' fill='#0f294a' stroke='#38bdf8' stroke-width='2.2'/>");
-  h += F("<polygon points='160,54 210,26 260,54 210,82' fill='#1d4ed8' stroke='#93c5fd' stroke-width='1.6'/>");
-  h += F("<line x1='178' y1='44' x2='228' y2='72' stroke='#bfdbfe' stroke-width='1.2'/>");
-  h += F("<line x1='195' y1='35' x2='245' y2='63' stroke='#bfdbfe' stroke-width='1.2'/>");
-  h += F("<line x1='210' y1='26' x2='185' y2='68' stroke='#bfdbfe' stroke-width='1.2'/>");
-  h += F("<line x1='235' y1='40' x2='210' y2='82' stroke='#bfdbfe' stroke-width='1.2'/>");
-  h += F("<line x1='66' y1='154' x2='66' y2='54' stroke='#64748b' stroke-width='4' stroke-linecap='round'/>");
-  h += F("<line x1='46' y1='72' x2='86' y2='72' stroke='#94a3b8' stroke-width='2.8' stroke-linecap='round'/>");
-  h += F("<line x1='50' y1='90' x2='82' y2='90' stroke='#94a3b8' stroke-width='2.8' stroke-linecap='round'/>");
-  h += F("<line x1='54' y1='108' x2='78' y2='108' stroke='#64748b' stroke-width='2.2' stroke-linecap='round'/>");
-  h += F("<line x1='66' y1='54' x2='46' y2='72' stroke='#64748b' stroke-width='1.6'/>");
-  h += F("<line x1='66' y1='54' x2='86' y2='72' stroke='#64748b' stroke-width='1.6'/>");
-  h += F("<polygon points='172,158 210,178 210,122 172,102' fill='#142744' stroke='#38bdf8' stroke-width='2'/>");
-  h += F("<polygon points='210,178 248,158 248,102 210,122' fill='#1b355c' stroke='#60a5fa' stroke-width='2'/>");
-  h += F("<polygon points='172,102 210,82 248,102 210,122' fill='#254b82' stroke='#93c5fd' stroke-width='1.6'/>");
-  h += F("<rect x='194' y='128' width='32' height='14' rx='3' fill='#0b1222' stroke='#38bdf8' stroke-width='1.2'/>");
-  h += F("<polygon points='312,156 352,176 352,126 312,106' fill='#162642' stroke='#3b5c94' stroke-width='1.8'/>");
-  h += F("<polygon points='352,176 388,158 388,108 352,126' fill='#1e345c' stroke='#60a5fa' stroke-width='1.8'/>");
-  h += F("<polygon points='304,110 350,82 396,108 352,132' fill='#0f294a' stroke='#f59e0b' stroke-width='2.2'/>");
-  h += F("<polygon points='324,142 338,149 338,167 324,160' fill='#fbbf24' opacity='.9'/>");
-  h += F("<path class='f-base' d='M210,92 L210,118' stroke='#f59e0b' stroke-width='4.5'/>");
-  h += F("<path id='flowPv' class='f-stream' d='M210,92 L210,118' stroke='#fbbf24' stroke-width='4.5'/>");
-  h += F("<path class='f-base' d='M86,106 L172,134' stroke='#38bdf8' stroke-width='4.5'/>");
-  h += F("<path id='flowGrid' class='f-stream' d='M86,106 L172,134' stroke='#38bdf8' stroke-width='4.5'/>");
-  h += F("<path class='f-base' d='M248,134 L312,134' stroke='#22c55e' stroke-width='4.5'/>");
-  h += F("<path id='flowLoad' class='f-stream' d='M248,134 L312,134' stroke='#4ade80' stroke-width='4.5'/>");
+  h += F("<div class='flow3d'><svg class='flow-svg' viewBox='0 0 420 265' xmlns='http://www.w3.org/2000/svg'>");
+  // Mat san 3D tach biet ro voi dan PV tren cao
+  h += F("<polygon points='210,250 34,196 210,144 386,196' fill='#0d182b' stroke='#1e345c' stroke-width='1.8'/>");
+  // Cot nang + dan PV tren cao (tang 1, cach xa bien tan)
+  h += F("<line x1='210' y1='116' x2='210' y2='148' stroke='#475569' stroke-width='4' stroke-linecap='round'/>");
+  h += F("<line x1='190' y1='148' x2='230' y2='148' stroke='#64748b' stroke-width='3' stroke-linecap='round'/>");
+  h += F("<polygon points='136,54 210,14 284,54 210,96' fill='#0f294a' stroke='#38bdf8' stroke-width='2.4'/>");
+  h += F("<polygon points='151,53 210,21 269,53 210,86' fill='#1d4ed8' stroke='#93c5fd' stroke-width='1.6'/>");
+  h += F("<line x1='171' y1='42' x2='229' y2='75' stroke='#bfdbfe' stroke-width='1.2'/>");
+  h += F("<line x1='190' y1='32' x2='248' y2='65' stroke='#bfdbfe' stroke-width='1.2'/>");
+  h += F("<line x1='210' y1='21' x2='180' y2='69' stroke='#bfdbfe' stroke-width='1.2'/>");
+  h += F("<line x1='240' y1='37' x2='210' y2='86' stroke='#bfdbfe' stroke-width='1.2'/>");
+  // Tru dien cao the (trai)
+  h += F("<line x1='66' y1='200' x2='66' y2='96' stroke='#64748b' stroke-width='4' stroke-linecap='round'/>");
+  h += F("<line x1='45' y1='116' x2='87' y2='116' stroke='#94a3b8' stroke-width='2.8' stroke-linecap='round'/>");
+  h += F("<line x1='50' y1='135' x2='82' y2='135' stroke='#94a3b8' stroke-width='2.8' stroke-linecap='round'/>");
+  h += F("<line x1='54' y1='154' x2='78' y2='154' stroke='#64748b' stroke-width='2.2' stroke-linecap='round'/>");
+  h += F("<line x1='66' y1='96' x2='45' y2='116' stroke='#64748b' stroke-width='1.6'/>");
+  h += F("<line x1='66' y1='96' x2='87' y2='116' stroke='#64748b' stroke-width='1.6'/>");
+  // Bien tan Growatt 3D (giua)
+  h += F("<polygon points='172,204 210,224 210,168 172,148' fill='#142744' stroke='#38bdf8' stroke-width='2'/>");
+  h += F("<polygon points='210,224 248,204 248,148 210,168' fill='#1b355c' stroke='#60a5fa' stroke-width='2'/>");
+  h += F("<polygon points='172,148 210,128 248,148 210,168' fill='#254b82' stroke='#93c5fd' stroke-width='1.6'/>");
+  h += F("<rect x='194' y='174' width='32' height='14' rx='3' fill='#0b1222' stroke='#38bdf8' stroke-width='1.2'/>");
+  // Ngoi nha 3D (phai)
+  h += F("<polygon points='312,202 352,222 352,172 312,152' fill='#162642' stroke='#3b5c94' stroke-width='1.8'/>");
+  h += F("<polygon points='352,222 388,204 388,154 352,172' fill='#1e345c' stroke='#60a5fa' stroke-width='1.8'/>");
+  h += F("<polygon points='304,156 350,128 396,154 352,178' fill='#0f294a' stroke='#f59e0b' stroke-width='2.2'/>");
+  h += F("<polygon points='324,188 338,195 338,213 324,206' fill='#fbbf24' opacity='.9'/>");
+  // Luong chay PV doc tu tren cao xuong bien tan
+  h += F("<path class='f-base' d='M210,96 L210,136' stroke='#f59e0b' stroke-width='4.5'/>");
+  h += F("<path id='flowPv' class='f-stream' d='M210,96 L210,136' stroke='#fbbf24' stroke-width='4.5'/>");
+  // Luong chay Luoi <-> Bien tan
+  h += F("<path class='f-base' d='M87,148 L172,176' stroke='#38bdf8' stroke-width='4.5'/>");
+  h += F("<path id='flowGrid' class='f-stream' d='M87,148 L172,176' stroke='#38bdf8' stroke-width='4.5'/>");
+  // Luong chay Bien tan -> Nha
+  h += F("<path class='f-base' d='M248,176 L312,176' stroke='#22c55e' stroke-width='4.5'/>");
+  h += F("<path id='flowLoad' class='f-stream' d='M248,176 L312,176' stroke='#4ade80' stroke-width='4.5'/>");
   h += F("</svg>");
-  h += F("<div class='flow-meta'><span>Luoi: <b id='flGrid'>0 W</b></span><span>PV: <b id='flPv'>0 W</b></span><span>Nha: <b id='flLoad'>0 W</b></span></div></div>");
+  h += F("<div class='flow-meta'><span>Luoi: <b id='flGrid'>0 W</b></span><span>PV: <b id='flPv'>0 W</b></span><span>AC: <b id='flLoad'>0 W</b></span></div></div>");
   h += F("<div class='grid'>");
   h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>PV</div></div>");
   h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>AC</div></div>");
@@ -437,12 +447,13 @@ void handleRoot() {
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
   h += F("function updFlow(d){let pv=Math.max(0,d.pvW||0),ac=Math.max(0,d.acW||0);");
+  h += F("let hasGrid=(typeof d.gridW==='number'&&isFinite(d.gridW));let gw=hasGrid?d.gridW:0;");
   h += F("let fPv=document.getElementById('flowPv'),fGr=document.getElementById('flowGrid'),fLd=document.getElementById('flowLoad');");
   h += F("fPv.className.baseVal='f-stream'+(pv>5?' on':'');");
-  h += F("fGr.className.baseVal='f-stream'+(ac>5?' on rev':'');");
+  h += F("fGr.className.baseVal='f-stream'+(hasGrid&&Math.abs(gw)>5?(gw>5?' on rev':' on'):'');");
   h += F("fLd.className.baseVal='f-stream'+(ac>5?' on':'');");
   h += F("document.getElementById('flPv').innerText=Math.round(pv)+' W';");
-  h += F("document.getElementById('flGrid').innerText=(ac>5?'Xuat ':'') +Math.round(ac)+' W';");
+  h += F("document.getElementById('flGrid').innerText=hasGrid?((gw>5?'Xuat ':'')+(gw<-5?'Mua ':'')+Math.round(Math.abs(gw))+' W'):'0 W';");
   h += F("document.getElementById('flLoad').innerText=Math.round(ac)+' W';}");
   h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
   h += F("arr.forEach(x=>{let pct=Math.round(x.v*100/mx);html+=`<div class='bar-col' onclick=\"document.getElementById('selDay').innerText='Ngay ${x.d}: ${x.v.toFixed(1)} kWh'\"><div class='bar-val' style='height:${pct}%'></div><div class='bar-lbl'>${x.d}</div></div>`;});");
