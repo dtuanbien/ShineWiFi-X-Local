@@ -242,17 +242,16 @@ void pollGrowatt() {
     delay(30);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
-    // Doc chuan Growatt Protocol V1.39 Input Reg 1037-1042 (SDM120CT Meter)
+    // Doc chuan Growatt MIN TL-X Meter Input Reg 3000-3007 (SDM120CT)
     meterOk = false;
     delay(30);
-    if (mbRead(1, 0x04, 1037, 6, r)) {
-      uint32_t pToUser = ((uint32_t)r[0] << 16) | r[1]; // Reg 1037-1038: Lay luoi (0.1W)
-      uint32_t pToGrid = ((uint32_t)r[2] << 16) | r[3]; // Reg 1039-1040: Day luoi (0.1W)
-      uint32_t pLoad   = ((uint32_t)r[4] << 16) | r[5]; // Reg 1041-1042: Tai nha (0.1W)
-      if (pToUser > 0 || pToGrid > 0 || pLoad > 0) {
+    if (mbRead(1, 0x04, 3000, 8, r)) {
+      uint32_t vMeter = ((uint32_t)r[0] << 16) | r[1]; // Reg 3000-3001: Dien ap Meter (0.1V)
+      int32_t pMeterL1 = (int32_t)(((uint32_t)r[4] << 16) | r[5]); // Reg 3004-3005: Cong suat Meter L1 (0.1W)
+      if (vMeter > 1000 || pMeterL1 != 0) {
         meterOk = true;
-        gridW = (pToGrid > 0) ? -(pToGrid * 0.1f) : (pToUser * 0.1f);
-        loadW = (pLoad > 0) ? (pLoad * 0.1f) : max(0.0f, acW + gridW);
+        gridW = pMeterL1 * 0.1f;
+        loadW = max(0.0f, acW + gridW);
       }
     }
 
@@ -394,8 +393,10 @@ void handleRoot() {
   h += F(".bar-val{width:100%;background:linear-gradient(180deg,#38bdf8,#0284c7);border-radius:3px 3px 0 0;min-height:2px;transition:height .3s}");
   h += F(".bar-col:last-child .bar-val{background:linear-gradient(180deg,#4ade80,#16a34a)}");
   h += F(".bar-lbl{font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px}");
-  h += F("@keyframes dashMove{to{stroke-dashoffset:-24}}");
-  h += F(".flow-line{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashMove .65s linear infinite}");
+  h += F("@keyframes dashRight{to{stroke-dashoffset:-24}}");
+  h += F("@keyframes dashLeft{to{stroke-dashoffset:24}}");
+  h += F(".flow-r{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashRight .65s linear infinite}");
+  h += F(".flow-l{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashLeft .65s linear infinite}");
   h += F("</style></head><body>");
   h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
   h += F("<div class='card' style='padding:12px 8px;background:#0d1424'>");
@@ -404,8 +405,7 @@ void handleRoot() {
   h += F("<line x1='84' y1='116' x2='144' y2='116' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
   h += F("<line x1='216' y1='116' x2='276' y2='116' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
   h += F("<line id='lnPv' x1='180' y1='52' x2='180' y2='82' stroke='none'/>");
-  h += F("<line id='lnImp' x1='84' y1='116' x2='144' y2='116' stroke='none'/>");
-  h += F("<line id='lnExp' x1='144' y1='116' x2='84' y2='116' stroke='none'/>");
+  h += F("<line id='lnGrid' x1='84' y1='116' x2='144' y2='116' stroke='none'/>");
   h += F("<line id='lnHome' x1='216' y1='116' x2='276' y2='116' stroke='none'/>");
   h += F("<text id='svPv' x='180' y='18' fill='#fbbf24' font-size='13' font-weight='800' text-anchor='middle'>Ppv: 0 W</text>");
   h += F("<circle cx='189' cy='31' r='6' fill='none' stroke='#f59e0b' stroke-width='1.5'/>");
@@ -456,22 +456,20 @@ void handleRoot() {
   h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';");
   h += F("document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';");
   h += F("document.getElementById('svSt').textContent=d.ok?'GROWATT MIN 5000TL-X':'MAT KET NOI RS485';");
-  h += F("document.getElementById('lnPv').setAttribute('class',pv>10?'flow-line':'');");
+  h += F("document.getElementById('lnPv').setAttribute('class',pv>10?'flow-r':'');");
   h += F("if(d.meterOk){");
   h += F("  let gTxt=gw+' W';");
   h += F("  document.getElementById('acW').innerText=gTxt;");
   h += F("  document.getElementById('svAc').textContent=gTxt;");
   h += F("  document.getElementById('svLoad').textContent='Tai nha: '+lw+' W';");
-  h += F("  document.getElementById('lnExp').setAttribute('class',gw<-10?'flow-line':'');");
-  h += F("  document.getElementById('lnImp').setAttribute('class',gw>10?'flow-line':'');");
-  h += F("  document.getElementById('lnHome').setAttribute('class',lw>10?'flow-line':'');");
+  h += F("  document.getElementById('lnGrid').setAttribute('class',gw>10?'flow-r':(gw<-10?'flow-l':''));");
+  h += F("  document.getElementById('lnHome').setAttribute('class',lw>10?'flow-r':'');");
   h += F("}else{");
   h += F("  let aTxt=(ac>10?'-'+ac+' W':'0 W');");
   h += F("  document.getElementById('acW').innerText=aTxt;");
   h += F("  document.getElementById('svAc').textContent=aTxt;");
   h += F("  document.getElementById('svLoad').textContent='Tai nha: -- W';");
-  h += F("  document.getElementById('lnExp').setAttribute('class',ac>10?'flow-line':'');");
-  h += F("  document.getElementById('lnImp').setAttribute('class','');");
+  h += F("  document.getElementById('lnGrid').setAttribute('class',ac>10?'flow-l':'');");
   h += F("  document.getElementById('lnHome').setAttribute('class','');");
   h += F("}");
   h += F("document.getElementById('pv1').innerText=d.vpv1.toFixed(1)+' V | '+d.ipv1.toFixed(1)+' A | '+Math.round(d.pv1W)+' W';");
