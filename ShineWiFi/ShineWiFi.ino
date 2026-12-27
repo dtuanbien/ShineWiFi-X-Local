@@ -8,7 +8,7 @@
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine-Phu";
+const char* AP_SSID = "Growatt-Shine";
 const char* AP_PASS = "12345678";
 
 IPAddress local_IP(192, 168, 1, 15);
@@ -242,45 +242,14 @@ void pollGrowatt() {
     delay(30);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
-    // Quet rong vung thanh ghi Meter 3000-3048 (MIN TL-X)
+    // Doc chuan xac Reg 3028-3029 (Cong suat luoi thuc te co dau: duong=lay luoi, am=day luoi)
     meterOk = false;
     delay(30);
-    if (mbRead(1, 0x04, 3000, 48, r)) {
-      // 3003-3004: Cong suat Meter L1 (co dau) | 3041-3042: Lay luoi | 3043-3044: Day luoi | 3045-3046: Tai nha
-      int32_t pL1 = (int32_t)(((uint32_t)r[3] << 16) | r[4]);
-      int32_t pSig29 = (int32_t)(((uint32_t)r[29] << 16) | r[30]);
-      uint32_t pUser = ((uint32_t)r[41] << 16) | r[42];
-      uint32_t pGrid = ((uint32_t)r[43] << 16) | r[44];
-      uint32_t pLoad = ((uint32_t)r[45] << 16) | r[46];
-
-      if (pL1 != 0 || pSig29 != 0 || pUser > 0 || pGrid > 0 || pLoad > 0) {
-        meterOk = true;
-        if (pGrid > 0) gridW = -(pGrid * 0.1f);
-        else if (pUser > 0) gridW = pUser * 0.1f;
-        else if (pSig29 != 0) gridW = pSig29 * 0.1f;
-        else gridW = pL1 * 0.1f;
-
-        if (pLoad > 0) loadW = pLoad * 0.1f;
-        else loadW = max(0.0f, acW + gridW);
-      }
-    }
-    if (!meterOk) {
-      delay(30);
-      if (mbRead(1, 0x04, 1015, 16, r)) {
-        uint32_t pGrid = ((uint32_t)r[0] << 16) | r[1];
-        uint32_t pUser = ((uint32_t)r[2] << 16) | r[3];
-        uint32_t pLoad = ((uint32_t)r[6] << 16) | r[7];
-        int32_t pSig = (int32_t)(((uint32_t)r[14] << 16) | r[15]);
-        if (pSig != 0 || pUser > 0 || pGrid > 0 || pLoad > 0) {
-          meterOk = true;
-          if (pGrid > 0) gridW = -(pGrid * 0.1f);
-          else if (pUser > 0) gridW = pUser * 0.1f;
-          else gridW = pSig * 0.1f;
-
-          if (pLoad > 0) loadW = pLoad * 0.1f;
-          else loadW = max(0.0f, acW + gridW);
-        }
-      }
+    if (mbRead(1, 0x04, 3028, 4, r)) {
+      int32_t pGridSigned = (int32_t)(((uint32_t)r[0] << 16) | r[1]); // Reg 3028-3029
+      meterOk = true;
+      gridW = pGridSigned * 0.1f;
+      loadW = max(0.0f, acW + gridW);
     }
 
     updateHistory30Days(eToday);
@@ -296,35 +265,6 @@ void pollGrowatt() {
   }
   grwOk = false;
   prevGrwOk = false;
-}
-
-void handleScan() {
-  String out = "=== KET QUA DO THANH GHI METER GROWATT ===\n";
-  uint16_t r[52];
-  if (mbRead(1, 0x04, 3000, 50, r)) {
-    out += "[Vung 3000 - 3049 (Input Reg 04)]\n";
-    for (int i = 0; i < 50; i += 2) {
-      uint32_t u32 = ((uint32_t)r[i] << 16) | r[i + 1];
-      int32_t s32 = (int32_t)u32;
-      if (u32 != 0) {
-        out += "Reg " + String(3000 + i) + "-" + String(3001 + i) + ": signed=" + String(s32 * 0.1f, 1) + "W | unsigned=" + String(u32 * 0.1f, 1) + "W (raw:" + String(r[i]) + "," + String(r[i + 1]) + ")\n";
-      }
-    }
-  } else {
-    out += "[Vung 3000 - 3049]: Khong phan hoi\n";
-  }
-  delay(40);
-  if (mbRead(1, 0x04, 1000, 40, r)) {
-    out += "\n[Vung 1000 - 1039 (Input Reg 04)]\n";
-    for (int i = 0; i < 40; i += 2) {
-      uint32_t u32 = ((uint32_t)r[i] << 16) | r[i + 1];
-      int32_t s32 = (int32_t)u32;
-      if (u32 != 0) {
-        out += "Reg " + String(1000 + i) + "-" + String(1001 + i) + ": signed=" + String(s32 * 0.1f, 1) + "W | unsigned=" + String(u32 * 0.1f, 1) + "W (raw:" + String(r[i]) + "," + String(r[i + 1]) + ")\n";
-      }
-    }
-  }
-  server.send(200, "text/plain", out);
 }
 
 void handleStatus() {
@@ -427,7 +367,7 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(9800);
+  h.reserve(9500);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
@@ -472,7 +412,7 @@ void handleRoot() {
   h += F("<line x1='174' y1='111' x2='186' y2='111' stroke='#f97316' stroke-width='1.5'/>");
   h += F("<circle cx='184' cy='121' r='1.5' fill='#f97316'/>");
   h += F("<path d='M52 132 L58 102 L64 132 M47 110 L69 110 M49 118 L67 118 M54 110 L62 118 M62 110 L54 118' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round'/>");
-  h += F("<text id='svAc' x='58' y='152' fill='#fb923c' font-size='12' font-weight='800' text-anchor='middle'>Luoi: 0 W</text>");
+  h += F("<text id='svAc' x='58' y='152' fill='#fb923c' font-size='13' font-weight='800' text-anchor='middle'>0 W</text>");
   h += F("<path d='M286 115 L302 101 L318 115 M291 112 L291 131 L313 131 L313 112' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>");
   h += F("<path d='M303 114 L299 121 L304 121 L301 128' fill='none' stroke='#f97316' stroke-width='1.6'/>");
   h += F("<text id='svLoad' x='302' y='152' fill='#cbd5e1' font-size='12' font-weight='700' text-anchor='middle'>Tai nha: 0 W</text>");
@@ -500,7 +440,7 @@ void handleRoot() {
   h += F("<div class='card'><div class='ttl'>THIET LAP WI-FI & THONG SO</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine-Phu</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
   h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.1.15</b></div></div>");
-  h += F("<div style='display:flex;justify-content:center;gap:10px;margin:8px 0'><a href='/update' style='background:#1e293b;color:#38bdf8;padding:10px 16px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a><a href='/api/scan' target='_blank' style='background:#1e293b;color:#f59e0b;padding:10px 14px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Do Meter</a></div>");
+  h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
   h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
@@ -514,16 +454,17 @@ void handleRoot() {
   h += F("document.getElementById('svSt').textContent=d.ok?'GROWATT MIN 5000TL-X':'MAT KET NOI RS485';");
   h += F("document.getElementById('lnPv').setAttribute('class',pv>10?'flow-line':'');");
   h += F("if(d.meterOk){");
-  h += F("  let gTxt=(gw<-5?gw+' W':(gw>5?'+'+gw+' W':'0 W'));");
+  h += F("  let gTxt=gw+' W';");
   h += F("  document.getElementById('acW').innerText=gTxt;");
-  h += F("  document.getElementById('svAc').textContent=(gw<-5?'Xuat luoi: '+gw+' W':(gw>5?'Lay luoi: +'+gw+' W':'Luoi: 0 W'));");
+  h += F("  document.getElementById('svAc').textContent=gTxt;");
   h += F("  document.getElementById('svLoad').textContent='Tai nha: '+lw+' W';");
   h += F("  document.getElementById('lnExp').setAttribute('class',gw<-10?'flow-line':'');");
   h += F("  document.getElementById('lnImp').setAttribute('class',gw>10?'flow-line':'');");
   h += F("  document.getElementById('lnHome').setAttribute('class',lw>10?'flow-line':'');");
   h += F("}else{");
-  h += F("  document.getElementById('acW').innerText=(ac>10?'-'+ac+' W':'0 W');");
-  h += F("  document.getElementById('svAc').textContent='Phat AC: '+ac+' W';");
+  h += F("  let aTxt=(ac>10?'-'+ac+' W':'0 W');");
+  h += F("  document.getElementById('acW').innerText=aTxt;");
+  h += F("  document.getElementById('svAc').textContent=aTxt;");
   h += F("  document.getElementById('svLoad').textContent='Tai nha: -- W';");
   h += F("  document.getElementById('lnExp').setAttribute('class',ac>10?'flow-line':'');");
   h += F("  document.getElementById('lnImp').setAttribute('class','');");
@@ -568,7 +509,6 @@ void setup() {
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
   server.on("/api/ctrl", handleControl);
-  server.on("/api/scan", handleScan);
   server.on("/update", HTTP_GET, handleUpdatePage);
   server.on("/update", HTTP_POST, []() {
     server.sendHeader("Connection", "close");
