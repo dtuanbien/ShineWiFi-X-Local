@@ -29,6 +29,8 @@ bool grwOk = false, prevGrwOk = false;
 uint16_t grwStatus = 0;
 float pvW = 0, pv1W = 0, vpv1 = 0, ipv1 = 0, pv2W = 0, vpv2 = 0, ipv2 = 0;
 float acW = 0, vac = 0, iac = 0, fac = 0, tempC = 0, eToday = 0, eTotal = 0;
+float gridW = 0, loadW = 0;
+bool meterOk = false;
 bool fullExport = false, useMeter = true;
 int limitPct = 10;
 String diagMsg = "San sang";
@@ -237,8 +239,35 @@ void pollGrowatt() {
     eToday = dayRaw * 0.1f;
     eTotal = totRaw * 0.1f;
 
-    delay(40);
+    delay(35);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
+
+    // Quet vung thanh ghi Meter 3000-3045 (MIN TL-X) va 1015-1025
+    meterOk = false;
+    delay(35);
+    if (mbRead(1, 0x04, 3041, 6, r)) {
+      uint32_t pUser = ((uint32_t)r[0] << 16) | r[1]; // 3041-3042: Mua luoi
+      uint32_t pGrid = ((uint32_t)r[2] << 16) | r[3]; // 3043-3044: Xuat luoi
+      uint32_t pLoad = ((uint32_t)r[4] << 16) | r[5]; // 3045-3046: Tai nha
+      if (pUser > 0 || pGrid > 0 || pLoad > 0) {
+        meterOk = true;
+        gridW = (pGrid > 0) ? -(pGrid * 0.1f) : (pUser * 0.1f);
+        loadW = pLoad * 0.1f;
+      }
+    }
+    if (!meterOk) {
+      delay(35);
+      if (mbRead(1, 0x04, 1015, 10, r)) {
+        uint32_t pGrid = ((uint32_t)r[0] << 16) | r[1]; // 1015-1016
+        uint32_t pUser = ((uint32_t)r[2] << 16) | r[3]; // 1017-1018
+        uint32_t pLoad = ((uint32_t)r[6] << 16) | r[7]; // 1021-1022
+        if (pUser > 0 || pGrid > 0 || pLoad > 0) {
+          meterOk = true;
+          gridW = (pGrid > 0) ? -(pGrid * 0.1f) : (pUser * 0.1f);
+          loadW = pLoad * 0.1f;
+        }
+      }
+    }
 
     updateHistory30Days(eToday);
 
@@ -258,6 +287,9 @@ void pollGrowatt() {
 void handleStatus() {
   String staIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Dang ket noi...";
   String rssiStr = (WiFi.status() == WL_CONNECTED) ? (" (" + String(WiFi.RSSI()) + "dBm)") : "";
+  time_t now = time(nullptr);
+  struct tm* ti = (now >= 1700000000) ? localtime(&now) : nullptr;
+
   String j = "{";
   j += "\"ok\":" + String(grwOk ? "true" : "false") + ",";
   j += "\"status\":" + String(grwStatus) + ",";
@@ -269,6 +301,9 @@ void handleStatus() {
   j += "\"vpv2\":" + String(vpv2, 1) + ",";
   j += "\"ipv2\":" + String(ipv2, 1) + ",";
   j += "\"acW\":" + String(acW, 1) + ",";
+  j += "\"meterOk\":" + String(meterOk ? "true" : "false") + ",";
+  j += "\"gridW\":" + String(gridW, 1) + ",";
+  j += "\"loadW\":" + String(loadW, 1) + ",";
   j += "\"vac\":" + String(vac, 1) + ",";
   j += "\"iac\":" + String(iac, 1) + ",";
   j += "\"fac\":" + String(fac, 2) + ",";
@@ -285,9 +320,11 @@ void handleStatus() {
   for (int i = 0; i < 30; i++) {
     if (i > 0) j += ",";
     char dt[12];
-    if (store.hist[i].day > 0) snprintf(dt, sizeof(dt), "%02d/%02d", store.hist[i].day, store.hist[i].month);
+    if (i == 29 && ti != nullptr) snprintf(dt, sizeof(dt), "%02d/%02d", ti->tm_mday, ti->tm_mon + 1);
+    else if (store.hist[i].day > 0) snprintf(dt, sizeof(dt), "%02d/%02d", store.hist[i].day, store.hist[i].month);
     else strcpy(dt, "--/--");
-    j += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(store.hist[i].kwh10 * 0.1f, 1) + "}";
+    float vShow = (i == 29) ? max(eToday, store.hist[29].kwh10 * 0.1f) : (store.hist[i].kwh10 * 0.1f);
+    j += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(vShow, 1) + "}";
   }
   j += "]}";
   server.send(200, "application/json", j);
@@ -347,7 +384,7 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(8600);
+  h.reserve(9600);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
@@ -359,14 +396,6 @@ void handleRoot() {
   h += F(".v-pv{font-size:24px;font-weight:800;color:#f59e0b}.v-ac{font-size:24px;font-weight:800;color:#22c55e}");
   h += F(".v-day{font-size:22px;font-weight:800;color:#10b981}.v-tot{font-size:22px;font-weight:800;color:#60a5fa}");
   h += F(".sub{font-size:12px;color:#94a3b8;margin-top:4px}");
-  h += F(".flow3d{background:#0b1222;border:1px solid #1e293b;border-radius:12px;padding:10px 8px;margin-bottom:12px}");
-  h += F(".flow-svg{width:100%;max-width:440px;height:auto;display:block;margin:0 auto;overflow:visible}");
-  h += F(".f-base{fill:none;stroke-linecap:round;stroke-linejoin:round;opacity:.25}");
-  h += F(".f-stream{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:9 8;animation:fMove 1.1s linear infinite;opacity:0}");
-  h += F(".f-stream.rev{animation-direction:reverse}.f-stream.on{opacity:.96}");
-  h += F("@keyframes fMove{to{stroke-dashoffset:-34}}");
-  h += F(".flow-meta{display:flex;justify-content:space-between;font-size:11px;color:#94a3b8;margin-top:6px;padding:0 4px}");
-  h += F(".flow-meta b{color:#e2e8f0}");
   h += F(".row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;font-size:14px}");
   h += F(".chk-box{display:flex;align-items:flex-start;gap:10px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px;margin-bottom:10px;cursor:pointer}");
   h += F(".chk-box input{width:20px;height:20px;margin-top:2px;accent-color:#22c55e}");
@@ -378,52 +407,37 @@ void handleRoot() {
   h += F(".bar-val{width:100%;background:linear-gradient(180deg,#38bdf8,#0284c7);border-radius:3px 3px 0 0;min-height:2px;transition:height .3s}");
   h += F(".bar-col:last-child .bar-val{background:linear-gradient(180deg,#4ade80,#16a34a)}");
   h += F(".bar-lbl{font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px}");
+  h += F("@keyframes dashMove{to{stroke-dashoffset:-24}}");
+  h += F(".flow-line{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashMove .65s linear infinite}");
   h += F("</style></head><body>");
   h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
-  h += F("<div class='card'>");
-  h += F("<div class='flow3d'><svg class='flow-svg' viewBox='0 0 420 265' xmlns='http://www.w3.org/2000/svg'>");
-  // Mat san 3D tach biet ro voi dan PV tren cao
-  h += F("<polygon points='210,250 34,196 210,144 386,196' fill='#0d182b' stroke='#1e345c' stroke-width='1.8'/>");
-  // Cot nang + dan PV tren cao (tang 1, cach xa bien tan)
-  h += F("<line x1='210' y1='116' x2='210' y2='148' stroke='#475569' stroke-width='4' stroke-linecap='round'/>");
-  h += F("<line x1='190' y1='148' x2='230' y2='148' stroke='#64748b' stroke-width='3' stroke-linecap='round'/>");
-  h += F("<polygon points='136,54 210,14 284,54 210,96' fill='#0f294a' stroke='#38bdf8' stroke-width='2.4'/>");
-  h += F("<polygon points='151,53 210,21 269,53 210,86' fill='#1d4ed8' stroke='#93c5fd' stroke-width='1.6'/>");
-  h += F("<line x1='171' y1='42' x2='229' y2='75' stroke='#bfdbfe' stroke-width='1.2'/>");
-  h += F("<line x1='190' y1='32' x2='248' y2='65' stroke='#bfdbfe' stroke-width='1.2'/>");
-  h += F("<line x1='210' y1='21' x2='180' y2='69' stroke='#bfdbfe' stroke-width='1.2'/>");
-  h += F("<line x1='240' y1='37' x2='210' y2='86' stroke='#bfdbfe' stroke-width='1.2'/>");
-  // Tru dien cao the (trai)
-  h += F("<line x1='66' y1='200' x2='66' y2='96' stroke='#64748b' stroke-width='4' stroke-linecap='round'/>");
-  h += F("<line x1='45' y1='116' x2='87' y2='116' stroke='#94a3b8' stroke-width='2.8' stroke-linecap='round'/>");
-  h += F("<line x1='50' y1='135' x2='82' y2='135' stroke='#94a3b8' stroke-width='2.8' stroke-linecap='round'/>");
-  h += F("<line x1='54' y1='154' x2='78' y2='154' stroke='#64748b' stroke-width='2.2' stroke-linecap='round'/>");
-  h += F("<line x1='66' y1='96' x2='45' y2='116' stroke='#64748b' stroke-width='1.6'/>");
-  h += F("<line x1='66' y1='96' x2='87' y2='116' stroke='#64748b' stroke-width='1.6'/>");
-  // Bien tan Growatt 3D (giua)
-  h += F("<polygon points='172,204 210,224 210,168 172,148' fill='#142744' stroke='#38bdf8' stroke-width='2'/>");
-  h += F("<polygon points='210,224 248,204 248,148 210,168' fill='#1b355c' stroke='#60a5fa' stroke-width='2'/>");
-  h += F("<polygon points='172,148 210,128 248,148 210,168' fill='#254b82' stroke='#93c5fd' stroke-width='1.6'/>");
-  h += F("<rect x='194' y='174' width='32' height='14' rx='3' fill='#0b1222' stroke='#38bdf8' stroke-width='1.2'/>");
-  // Ngoi nha 3D (phai)
-  h += F("<polygon points='312,202 352,222 352,172 312,152' fill='#162642' stroke='#3b5c94' stroke-width='1.8'/>");
-  h += F("<polygon points='352,222 388,204 388,154 352,172' fill='#1e345c' stroke='#60a5fa' stroke-width='1.8'/>");
-  h += F("<polygon points='304,156 350,128 396,154 352,178' fill='#0f294a' stroke='#f59e0b' stroke-width='2.2'/>");
-  h += F("<polygon points='324,188 338,195 338,213 324,206' fill='#fbbf24' opacity='.9'/>");
-  // Luong chay PV doc tu tren cao xuong bien tan
-  h += F("<path class='f-base' d='M210,96 L210,136' stroke='#f59e0b' stroke-width='4.5'/>");
-  h += F("<path id='flowPv' class='f-stream' d='M210,96 L210,136' stroke='#fbbf24' stroke-width='4.5'/>");
-  // Luong chay Luoi <-> Bien tan
-  h += F("<path class='f-base' d='M87,148 L172,176' stroke='#38bdf8' stroke-width='4.5'/>");
-  h += F("<path id='flowGrid' class='f-stream' d='M87,148 L172,176' stroke='#38bdf8' stroke-width='4.5'/>");
-  // Luong chay Bien tan -> Nha
-  h += F("<path class='f-base' d='M248,176 L312,176' stroke='#22c55e' stroke-width='4.5'/>");
-  h += F("<path id='flowLoad' class='f-stream' d='M248,176 L312,176' stroke='#4ade80' stroke-width='4.5'/>");
-  h += F("</svg>");
-  h += F("<div class='flow-meta'><span>Luoi: <b id='flGrid'>0 W</b></span><span>PV: <b id='flPv'>0 W</b></span><span>AC: <b id='flLoad'>0 W</b></span></div></div>");
-  h += F("<div class='grid'>");
+  h += F("<div class='card' style='padding:12px 8px;background:#0d1424'>");
+  h += F("<svg viewBox='0 0 360 198' width='100%' style='display:block'>");
+  h += F("<line x1='180' y1='52' x2='180' y2='82' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
+  h += F("<line x1='84' y1='116' x2='144' y2='116' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
+  h += F("<line x1='216' y1='116' x2='276' y2='116' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
+  h += F("<line id='lnPv' x1='180' y1='52' x2='180' y2='82' stroke='none'/>");
+  h += F("<line id='lnImp' x1='84' y1='116' x2='144' y2='116' stroke='none'/>");
+  h += F("<line id='lnExp' x1='144' y1='116' x2='84' y2='116' stroke='none'/>");
+  h += F("<line id='lnHome' x1='216' y1='116' x2='276' y2='116' stroke='none'/>");
+  h += F("<text id='svPv' x='180' y='18' fill='#fbbf24' font-size='13' font-weight='800' text-anchor='middle'>Ppv: 0 W</text>");
+  h += F("<circle cx='189' cy='31' r='6' fill='none' stroke='#f59e0b' stroke-width='1.5'/>");
+  h += F("<path d='M163 48 L171 33 L189 33 L197 48 Z M167 40 L193 40 M176 33 L174 48 M184 33 L186 48' fill='none' stroke='#f59e0b' stroke-width='1.6'/>");
+  h += F("<circle cx='180' cy='116' r='29' fill='#0f172a' stroke='#f97316' stroke-width='2.5'/>");
+  h += F("<circle cx='180' cy='116' r='34' fill='none' stroke='#431407' stroke-width='1.5'/>");
+  h += F("<rect x='170' y='105' width='20' height='22' rx='2' fill='none' stroke='#cbd5e1' stroke-width='1.6'/>");
+  h += F("<line x1='174' y1='111' x2='186' y2='111' stroke='#f97316' stroke-width='1.5'/>");
+  h += F("<circle cx='184' cy='121' r='1.5' fill='#f97316'/>");
+  h += F("<path d='M52 132 L58 102 L64 132 M47 110 L69 110 M49 118 L67 118 M54 110 L62 118 M62 110 L54 118' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round'/>");
+  h += F("<text id='svAc' x='58' y='152' fill='#fb923c' font-size='12' font-weight='800' text-anchor='middle'>Luoi: 0 W</text>");
+  h += F("<path d='M286 115 L302 101 L318 115 M291 112 L291 131 L313 131 L313 112' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>");
+  h += F("<path d='M303 114 L299 121 L304 121 L301 128' fill='none' stroke='#f97316' stroke-width='1.6'/>");
+  h += F("<text id='svLoad' x='302' y='152' fill='#cbd5e1' font-size='12' font-weight='700' text-anchor='middle'>Tai nha: 0 W</text>");
+  h += F("<text id='svSt' x='180' y='184' fill='#fb923c' font-size='11' font-weight='700' text-anchor='middle'>Trang thai: Cho nang</text>");
+  h += F("</svg></div>");
+  h += F("<div class='card'><div class='grid'>");
   h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>PV</div></div>");
-  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>AC</div></div>");
+  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub' id='acSub'>Luoi (Meter)</div></div>");
   h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
   h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
   h += F("</div></div>");
@@ -446,29 +460,39 @@ void handleRoot() {
   h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
-  h += F("function updFlow(d){let pv=Math.max(0,d.pvW||0),ac=Math.max(0,d.acW||0);");
-  h += F("let hasGrid=(typeof d.gridW==='number'&&isFinite(d.gridW));let gw=hasGrid?d.gridW:0;");
-  h += F("let fPv=document.getElementById('flowPv'),fGr=document.getElementById('flowGrid'),fLd=document.getElementById('flowLoad');");
-  h += F("fPv.className.baseVal='f-stream'+(pv>5?' on':'');");
-  h += F("fGr.className.baseVal='f-stream'+(hasGrid&&Math.abs(gw)>5?(gw>5?' on rev':' on'):'');");
-  h += F("fLd.className.baseVal='f-stream'+(ac>5?' on':'');");
-  h += F("document.getElementById('flPv').innerText=Math.round(pv)+' W';");
-  h += F("document.getElementById('flGrid').innerText=hasGrid?((gw>5?'Xuat ':'')+(gw<-5?'Mua ':'')+Math.round(Math.abs(gw))+' W'):'0 W';");
-  h += F("document.getElementById('flLoad').innerText=Math.round(ac)+' W';}");
   h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
   h += F("arr.forEach(x=>{let pct=Math.round(x.v*100/mx);html+=`<div class='bar-col' onclick=\"document.getElementById('selDay').innerText='Ngay ${x.d}: ${x.v.toFixed(1)} kWh'\"><div class='bar-val' style='height:${pct}%'></div><div class='bar-lbl'>${x.d}</div></div>`;});");
   h += F("document.getElementById('chart30').innerHTML=html;}");
   h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
-  h += F("document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';");
-  h += F("document.getElementById('acW').innerText=Math.round(d.acW)+' W';");
+  h += F("let pv=Math.round(d.pvW),ac=Math.round(d.acW),gw=Math.round(d.gridW),lw=Math.round(d.loadW);");
+  h += F("document.getElementById('pvW').innerText=pv+' W';document.getElementById('svPv').textContent='Ppv: '+pv+' W';");
   h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';");
   h += F("document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';");
+  h += F("document.getElementById('lnPv').setAttribute('class',pv>10?'flow-line':'');");
+  h += F("if(d.meterOk){");
+  h += F("  let gTxt=(gw<-5?gw+' W':(gw>5?'+'+gw+' W':'0 W'));");
+  h += F("  document.getElementById('acW').innerText=gTxt;");
+  h += F("  document.getElementById('svAc').textContent=(gw<-5?'Xuat luoi: '+gw+' W':(gw>5?'Lay luoi: +'+gw+' W':'Can bang: 0 W'));");
+  h += F("  document.getElementById('svLoad').textContent='Tai nha: '+lw+' W';");
+  h += F("  document.getElementById('lnExp').setAttribute('class',gw<-10?'flow-line':'');");
+  h += F("  document.getElementById('lnImp').setAttribute('class',gw>10?'flow-line':'');");
+  h += F("  document.getElementById('lnHome').setAttribute('class',lw>10?'flow-line':'');");
+  h += F("  document.getElementById('svSt').textContent=(gw<-10?'PV du -> Dang xuat ra luoi':(gw>10?'PV thieu -> Dang lay luoi':'Can bang tai'));");
+  h += F("}else{");
+  h += F("  document.getElementById('acW').innerText=(ac>10?'-'+ac+' W':'0 W');");
+  h += F("  document.getElementById('svAc').textContent='Phat AC: '+ac+' W';");
+  h += F("  document.getElementById('svLoad').textContent='Tai nha: -- W';");
+  h += F("  document.getElementById('lnExp').setAttribute('class',ac>10?'flow-line':'');");
+  h += F("  document.getElementById('lnImp').setAttribute('class','');");
+  h += F("  document.getElementById('lnHome').setAttribute('class',ac>10?'flow-line':'');");
+  h += F("  document.getElementById('svSt').textContent=d.ok?(ac>10?'Dang phat AC':'Online - Cho'):'Mat RS485';");
+  h += F("}");
   h += F("document.getElementById('pv1').innerText=d.vpv1.toFixed(1)+' V | '+d.ipv1.toFixed(1)+' A | '+Math.round(d.pv1W)+' W';");
   h += F("document.getElementById('pv2').innerText=d.vpv2.toFixed(1)+' V | '+d.ipv2.toFixed(1)+' A | '+Math.round(d.pv2W)+' W';");
   h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
   h += F("document.getElementById('stInfo').innerText=d.tempC.toFixed(1)+' C | Code: '+d.status+(d.ok?'':' (Mat ket noi)');");
   h += F("document.getElementById('staIp').innerText=d.staIp;document.getElementById('apIp').innerText=d.apIp;");
-  h += F("document.getElementById('msg').innerText=d.msg;updFlow(d);renderChart(d.hist);");
+  h += F("document.getElementById('msg').innerText=d.msg;renderChart(d.hist);");
   h += F("if(!initDone){document.getElementById('chkFull').checked=d.full;document.getElementById('chkMeter').checked=d.meter;document.getElementById('pctIn').value=d.pct;updW();initDone=true;}");
   h += F("});}");
   h += F("function saveCtrl(){let f=document.getElementById('chkFull').checked?1:0;let m=document.getElementById('chkMeter').checked?1:0;let p=document.getElementById('pctIn').value;updW();fetch('/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t.replace('\\n',' - ');alert(t);});}");
