@@ -8,7 +8,7 @@
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine";
+const char* AP_SSID = "Growatt-Shine-Phu";
 const char* AP_PASS = "12345678";
 
 IPAddress local_IP(192, 168, 1, 15);
@@ -242,16 +242,6 @@ void pollGrowatt() {
     delay(30);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
-    // Doc chuan xac Reg 3028-3029 (Cong suat luoi thuc te co dau: duong=lay luoi, am=day luoi)
-    meterOk = false;
-    delay(30);
-    if (mbRead(1, 0x04, 3028, 4, r)) {
-      int32_t pGridSigned = (int32_t)(((uint32_t)r[0] << 16) | r[1]); // Reg 3028-3029
-      meterOk = true;
-      gridW = pGridSigned * 0.1f;
-      loadW = max(0.0f, acW + gridW);
-    }
-
     updateHistory30Days(eToday);
 
     if (!prevGrwOk) {
@@ -265,6 +255,32 @@ void pollGrowatt() {
   }
   grwOk = false;
   prevGrwOk = false;
+}
+
+void dumpRange(String& out, const char* title, uint16_t startR, uint16_t cnt) {
+  uint16_t r[62];
+  out += String(title) + "\n";
+  if (mbRead(1, 0x04, startR, cnt, r)) {
+    for (int i = 0; i < cnt; i += 2) {
+      uint32_t u32 = ((uint32_t)r[i] << 16) | r[i + 1];
+      int32_t s32 = (int32_t)u32;
+      if (u32 != 0) {
+        out += "Reg " + String(startR + i) + "-" + String(startR + i + 1) + ": s=" + String(s32 * 0.1f, 1) + "W | u=" + String(u32 * 0.1f, 1) + "W (" + String(r[i]) + "," + String(r[i + 1]) + ")\n";
+      }
+    }
+  } else {
+    out += "Khong phan hoi\n";
+  }
+  delay(35);
+}
+
+void handleScan() {
+  String out = "=== TIM THANH GHI SDM120CT TREN GROWATT ===\n";
+  dumpRange(out, "[Vung 60 - 119]", 60, 60);
+  dumpRange(out, "[Vung 1040 - 1099]", 1040, 60);
+  dumpRange(out, "[Vung 3050 - 3109]", 3050, 60);
+  dumpRange(out, "[Vung 3110 - 3169]", 3110, 60);
+  server.send(200, "text/plain", out);
 }
 
 void handleStatus() {
@@ -284,9 +300,6 @@ void handleStatus() {
   j += "\"vpv2\":" + String(vpv2, 1) + ",";
   j += "\"ipv2\":" + String(ipv2, 1) + ",";
   j += "\"acW\":" + String(acW, 1) + ",";
-  j += "\"meterOk\":" + String(meterOk ? "true" : "false") + ",";
-  j += "\"gridW\":" + String(gridW, 1) + ",";
-  j += "\"loadW\":" + String(loadW, 1) + ",";
   j += "\"vac\":" + String(vac, 1) + ",";
   j += "\"iac\":" + String(iac, 1) + ",";
   j += "\"fac\":" + String(fac, 2) + ",";
@@ -367,7 +380,7 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(9500);
+  h.reserve(8800);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
@@ -390,37 +403,11 @@ void handleRoot() {
   h += F(".bar-val{width:100%;background:linear-gradient(180deg,#38bdf8,#0284c7);border-radius:3px 3px 0 0;min-height:2px;transition:height .3s}");
   h += F(".bar-col:last-child .bar-val{background:linear-gradient(180deg,#4ade80,#16a34a)}");
   h += F(".bar-lbl{font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px}");
-  h += F("@keyframes dashMove{to{stroke-dashoffset:-24}}");
-  h += F(".flow-line{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashMove .65s linear infinite}");
   h += F("</style></head><body>");
   h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
-  h += F("<div class='card' style='padding:12px 8px;background:#0d1424'>");
-  h += F("<svg viewBox='0 0 360 198' width='100%' style='display:block'>");
-  h += F("<line x1='180' y1='52' x2='180' y2='82' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
-  h += F("<line x1='84' y1='116' x2='144' y2='116' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
-  h += F("<line x1='216' y1='116' x2='276' y2='116' stroke='#1e293b' stroke-width='3.5' stroke-linecap='round'/>");
-  h += F("<line id='lnPv' x1='180' y1='52' x2='180' y2='82' stroke='none'/>");
-  h += F("<line id='lnImp' x1='84' y1='116' x2='144' y2='116' stroke='none'/>");
-  h += F("<line id='lnExp' x1='144' y1='116' x2='84' y2='116' stroke='none'/>");
-  h += F("<line id='lnHome' x1='216' y1='116' x2='276' y2='116' stroke='none'/>");
-  h += F("<text id='svPv' x='180' y='18' fill='#fbbf24' font-size='13' font-weight='800' text-anchor='middle'>Ppv: 0 W</text>");
-  h += F("<circle cx='189' cy='31' r='6' fill='none' stroke='#f59e0b' stroke-width='1.5'/>");
-  h += F("<path d='M163 48 L171 33 L189 33 L197 48 Z M167 40 L193 40 M176 33 L174 48 M184 33 L186 48' fill='none' stroke='#f59e0b' stroke-width='1.6'/>");
-  h += F("<circle cx='180' cy='116' r='29' fill='#0f172a' stroke='#f97316' stroke-width='2.5'/>");
-  h += F("<circle cx='180' cy='116' r='34' fill='none' stroke='#431407' stroke-width='1.5'/>");
-  h += F("<rect x='170' y='105' width='20' height='22' rx='2' fill='none' stroke='#cbd5e1' stroke-width='1.6'/>");
-  h += F("<line x1='174' y1='111' x2='186' y2='111' stroke='#f97316' stroke-width='1.5'/>");
-  h += F("<circle cx='184' cy='121' r='1.5' fill='#f97316'/>");
-  h += F("<path d='M52 132 L58 102 L64 132 M47 110 L69 110 M49 118 L67 118 M54 110 L62 118 M62 110 L54 118' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round'/>");
-  h += F("<text id='svAc' x='58' y='152' fill='#fb923c' font-size='13' font-weight='800' text-anchor='middle'>0 W</text>");
-  h += F("<path d='M286 115 L302 101 L318 115 M291 112 L291 131 L313 131 L313 112' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>");
-  h += F("<path d='M303 114 L299 121 L304 121 L301 128' fill='none' stroke='#f97316' stroke-width='1.6'/>");
-  h += F("<text id='svLoad' x='302' y='152' fill='#cbd5e1' font-size='12' font-weight='700' text-anchor='middle'>Tai nha: 0 W</text>");
-  h += F("<text id='svSt' x='180' y='184' fill='#38bdf8' font-size='11' font-weight='800' letter-spacing='.5' text-anchor='middle'>GROWATT MIN 5000TL-X</text>");
-  h += F("</svg></div>");
   h += F("<div class='card'><div class='grid'>");
   h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>PV</div></div>");
-  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub' id='acSub'>Luoi (Meter)</div></div>");
+  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>Phat AC</div></div>");
   h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
   h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
   h += F("</div></div>");
@@ -440,36 +427,17 @@ void handleRoot() {
   h += F("<div class='card'><div class='ttl'>THIET LAP WI-FI & THONG SO</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine-Phu</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
   h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.1.15</b></div></div>");
-  h += F("<div style='text-align:center;margin:8px 0'><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
+  h += F("<div style='display:flex;justify-content:center;gap:10px;margin:8px 0'><a href='/update' style='background:#1e293b;color:#38bdf8;padding:10px 16px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a><a href='/api/scan' target='_blank' style='background:#1e293b;color:#f59e0b;padding:10px 16px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Do SDM120CT</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
   h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
   h += F("arr.forEach(x=>{let pct=Math.round(x.v*100/mx);html+=`<div class='bar-col' onclick=\"document.getElementById('selDay').innerText='Ngay ${x.d}: ${x.v.toFixed(1)} kWh'\"><div class='bar-val' style='height:${pct}%'></div><div class='bar-lbl'>${x.d}</div></div>`;});");
   h += F("document.getElementById('chart30').innerHTML=html;}");
   h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
-  h += F("let pv=Math.round(d.pvW),ac=Math.round(d.acW),gw=Math.round(d.gridW),lw=Math.round(d.loadW);");
-  h += F("document.getElementById('pvW').innerText=pv+' W';document.getElementById('svPv').textContent='Ppv: '+pv+' W';");
+  h += F("document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';");
+  h += F("document.getElementById('acW').innerText=Math.round(d.acW)+' W';");
   h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';");
   h += F("document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';");
-  h += F("document.getElementById('svSt').textContent=d.ok?'GROWATT MIN 5000TL-X':'MAT KET NOI RS485';");
-  h += F("document.getElementById('lnPv').setAttribute('class',pv>10?'flow-line':'');");
-  h += F("if(d.meterOk){");
-  h += F("  let gTxt=gw+' W';");
-  h += F("  document.getElementById('acW').innerText=gTxt;");
-  h += F("  document.getElementById('svAc').textContent=gTxt;");
-  h += F("  document.getElementById('svLoad').textContent='Tai nha: '+lw+' W';");
-  h += F("  document.getElementById('lnExp').setAttribute('class',gw<-10?'flow-line':'');");
-  h += F("  document.getElementById('lnImp').setAttribute('class',gw>10?'flow-line':'');");
-  h += F("  document.getElementById('lnHome').setAttribute('class',lw>10?'flow-line':'');");
-  h += F("}else{");
-  h += F("  let aTxt=(ac>10?'-'+ac+' W':'0 W');");
-  h += F("  document.getElementById('acW').innerText=aTxt;");
-  h += F("  document.getElementById('svAc').textContent=aTxt;");
-  h += F("  document.getElementById('svLoad').textContent='Tai nha: -- W';");
-  h += F("  document.getElementById('lnExp').setAttribute('class',ac>10?'flow-line':'');");
-  h += F("  document.getElementById('lnImp').setAttribute('class','');");
-  h += F("  document.getElementById('lnHome').setAttribute('class',ac>10?'flow-line':'');");
-  h += F("}");
   h += F("document.getElementById('pv1').innerText=d.vpv1.toFixed(1)+' V | '+d.ipv1.toFixed(1)+' A | '+Math.round(d.pv1W)+' W';");
   h += F("document.getElementById('pv2').innerText=d.vpv2.toFixed(1)+' V | '+d.ipv2.toFixed(1)+' A | '+Math.round(d.pv2W)+' W';");
   h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
@@ -509,6 +477,7 @@ void setup() {
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
   server.on("/api/ctrl", handleControl);
+  server.on("/api/scan", handleScan);
   server.on("/update", HTTP_GET, handleUpdatePage);
   server.on("/update", HTTP_POST, []() {
     server.sendHeader("Connection", "close");
