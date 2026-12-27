@@ -29,6 +29,8 @@ bool grwOk = false, prevGrwOk = false;
 uint16_t grwStatus = 0;
 float pvW = 0, pv1W = 0, vpv1 = 0, ipv1 = 0, pv2W = 0, vpv2 = 0, ipv2 = 0;
 float acW = 0, vac = 0, iac = 0, fac = 0, tempC = 0, eToday = 0, eTotal = 0;
+float loadW = 0, gridW = 0;
+bool hasMeterData = false;
 bool fullExport = false, useMeter = true;
 int limitPct = 10;
 String diagMsg = "San sang";
@@ -240,6 +242,27 @@ void pollGrowatt() {
     delay(40);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
+    // Doc thanh ghi Meter/Load (Input Reg 1015-1025) neu co gan Meter
+    delay(40);
+    if (useMeter && mbRead(1, 0x04, 1015, 10, r)) {
+      uint32_t pToGrid = ((uint32_t)r[0] << 16) | r[1]; // 1015-1016
+      uint32_t pToUser = ((uint32_t)r[2] << 16) | r[3]; // 1017-1018
+      uint32_t pLoad   = ((uint32_t)r[6] << 16) | r[7]; // 1021-1022
+      if (pToGrid > 0 || pToUser > 0 || pLoad > 0) {
+        hasMeterData = true;
+        gridW = (pToGrid > 0) ? -(pToGrid * 0.1f) : (pToUser * 0.1f);
+        loadW = pLoad * 0.1f;
+      } else {
+        hasMeterData = false;
+        gridW = -acW;
+        loadW = 0;
+      }
+    } else {
+      hasMeterData = false;
+      gridW = -acW;
+      loadW = 0;
+    }
+
     updateHistory30Days(eToday);
 
     if (!prevGrwOk) {
@@ -258,6 +281,9 @@ void pollGrowatt() {
 void handleStatus() {
   String staIp = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Dang ket noi...";
   String rssiStr = (WiFi.status() == WL_CONNECTED) ? (" (" + String(WiFi.RSSI()) + "dBm)") : "";
+  time_t now = time(nullptr);
+  struct tm* ti = (now >= 1700000000) ? localtime(&now) : nullptr;
+
   String j = "{";
   j += "\"ok\":" + String(grwOk ? "true" : "false") + ",";
   j += "\"status\":" + String(grwStatus) + ",";
@@ -269,6 +295,9 @@ void handleStatus() {
   j += "\"vpv2\":" + String(vpv2, 1) + ",";
   j += "\"ipv2\":" + String(ipv2, 1) + ",";
   j += "\"acW\":" + String(acW, 1) + ",";
+  j += "\"gridW\":" + String(gridW, 1) + ",";
+  j += "\"loadW\":" + String(loadW, 1) + ",";
+  j += "\"hasMeter\":" + String(hasMeterData ? "true" : "false") + ",";
   j += "\"vac\":" + String(vac, 1) + ",";
   j += "\"iac\":" + String(iac, 1) + ",";
   j += "\"fac\":" + String(fac, 2) + ",";
@@ -285,9 +314,11 @@ void handleStatus() {
   for (int i = 0; i < 30; i++) {
     if (i > 0) j += ",";
     char dt[12];
-    if (store.hist[i].day > 0) snprintf(dt, sizeof(dt), "%02d/%02d", store.hist[i].day, store.hist[i].month);
+    if (i == 29 && ti != nullptr) snprintf(dt, sizeof(dt), "%02d/%02d", ti->tm_mday, ti->tm_mon + 1);
+    else if (store.hist[i].day > 0) snprintf(dt, sizeof(dt), "%02d/%02d", store.hist[i].day, store.hist[i].month);
     else strcpy(dt, "--/--");
-    j += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(store.hist[i].kwh10 * 0.1f, 1) + "}";
+    float vShow = (i == 29) ? max(eToday, store.hist[29].kwh10 * 0.1f) : (store.hist[i].kwh10 * 0.1f);
+    j += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(vShow, 1) + "}";
   }
   j += "]}";
   server.send(200, "application/json", j);
@@ -347,7 +378,7 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(8500);
+  h.reserve(9500);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
@@ -370,30 +401,55 @@ void handleRoot() {
   h += F(".bar-val{width:100%;background:linear-gradient(180deg,#38bdf8,#0284c7);border-radius:3px 3px 0 0;min-height:2px;transition:height .3s}");
   h += F(".bar-col:last-child .bar-val{background:linear-gradient(180deg,#4ade80,#16a34a)}");
   h += F(".bar-lbl{font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px}");
-  h += F("@keyframes flow{to{stroke-dashoffset:-24}}.line-on{stroke-dasharray:6 6;animation:flow .85s linear infinite}");
+  h += F("@keyframes pulse{0%,100%{opacity:.15;transform:scale(.85)}50%{opacity:1;transform:scale(1.15)}}");
+  h += F(".f1{animation:pulse 1.05s infinite 0s}.f2{animation:pulse 1.05s infinite .35s}.f3{animation:pulse 1.05s infinite .7s}");
   h += F("</style></head><body>");
   h += F("<div class='hdr'>GROWATT MIN 5000TL-X LOCAL</div>");
-  h += F("<div class='card' style='padding:10px;background:radial-gradient(circle at top,#132238,#0b1222)'>");
-  h += F("<svg viewBox='0 0 360 175' width='100%' style='display:block'>");
-  h += F("<line id='lnPv' x1='180' y1='48' x2='180' y2='76' stroke='#334155' stroke-width='3'/>");
-  h += F("<line id='lnGrid' x1='158' y1='106' x2='72' y2='132' stroke='#334155' stroke-width='3'/>");
-  h += F("<line id='lnHome' x1='202' y1='106' x2='288' y2='132' stroke='#334155' stroke-width='3'/>");
-  h += F("<rect x='130' y='6' width='100' height='42' rx='10' fill='#0f172a' stroke='#f59e0b' stroke-width='1.5'/>");
-  h += F("<text x='180' y='21' fill='#94a3b8' font-size='9' text-anchor='middle'>DAN PIN PV</text>");
-  h += F("<text id='svPv' x='180' y='38' fill='#f59e0b' font-size='13' font-weight='800' text-anchor='middle'>0 W</text>");
-  h += F("<circle cx='180' cy='100' r='25' fill='#0f172a' stroke='#38bdf8' stroke-width='2.5'/>");
-  h += F("<text x='180' y='97' fill='#38bdf8' font-size='10' font-weight='800' text-anchor='middle'>GROWATT</text>");
-  h += F("<text id='svSt' x='180' y='110' fill='#94a3b8' font-size='8' text-anchor='middle'>CHO NANG</text>");
-  h += F("<rect x='12' y='124' width='112' height='44' rx='10' fill='#0f172a' stroke='#22c55e' stroke-width='1.5'/>");
-  h += F("<text id='svGridLbl' x='68' y='140' fill='#4ade80' font-size='9' font-weight='700' text-anchor='middle'>DAY LUOI AC</text>");
-  h += F("<text id='svAc' x='68' y='157' fill='#22c55e' font-size='13' font-weight='800' text-anchor='middle'>0 W</text>");
-  h += F("<rect x='236' y='124' width='112' height='44' rx='10' fill='#0f172a' stroke='#60a5fa' stroke-width='1.5'/>");
-  h += F("<text x='292' y='140' fill='#94a3b8' font-size='9' text-anchor='middle'>HOM NAY</text>");
-  h += F("<text id='svDay' x='292' y='157' fill='#60a5fa' font-size='13' font-weight='800' text-anchor='middle'>0.0 kWh</text>");
+  h += F("<div class='card' style='padding:12px 8px;background:#0d1424'>");
+  h += F("<svg viewBox='0 0 360 198' width='100%' style='display:block'>");
+  // PV tren cung
+  h += F("<text id='svPv' x='180' y='18' fill='#fbbf24' font-size='13' font-weight='800' text-anchor='middle'>Ppv: 0 W</text>");
+  h += F("<circle cx='189' cy='31' r='6' fill='none' stroke='#f59e0b' stroke-width='1.5'/>");
+  h += F("<path d='M163 48 L171 33 L189 33 L197 48 Z M167 40 L193 40 M176 33 L174 48 M184 33 L186 48' fill='none' stroke='#f59e0b' stroke-width='1.6'/>");
+  // Dong chay mau cam: PV -> Inverter
+  h += F("<g id='animPv' style='display:none'>");
+  h += F("<circle class='f1' cx='180' cy='58' r='3' fill='#f97316'/>");
+  h += F("<circle class='f2' cx='180' cy='68' r='3' fill='#f97316'/>");
+  h += F("<circle class='f3' cx='180' cy='78' r='3' fill='#f97316'/></g>");
+  // Vong tron Inverter trung tam
+  h += F("<circle cx='180' cy='116' r='29' fill='#0f172a' stroke='#f97316' stroke-width='2.5'/>");
+  h += F("<circle cx='180' cy='116' r='34' fill='none' stroke='#431407' stroke-width='1.5'/>");
+  h += F("<rect x='170' y='105' width='20' height='22' rx='2' fill='none' stroke='#cbd5e1' stroke-width='1.6'/>");
+  h += F("<line x1='174' y1='111' x2='186' y2='111' stroke='#f97316' stroke-width='1.5'/>");
+  h += F("<circle cx='184' cy='121' r='1.5' fill='#f97316'/>");
+  // Dong chay mau cam sang trai: Inverter -> Tru dien (Xuat luoi)
+  h += F("<g id='animExport' style='display:none'>");
+  h += F("<path class='f1' d='M134 111 L127 116 L134 121 Z' fill='#f97316'/>");
+  h += F("<path class='f2' d='M121 111 L114 116 L121 121 Z' fill='#f97316'/>");
+  h += F("<path class='f3' d='M108 111 L101 116 L108 121 Z' fill='#f97316'/></g>");
+  // Dong chay mau cam sang phai: Tru dien -> Inverter (Mua luoi)
+  h += F("<g id='animImport' style='display:none'>");
+  h += F("<path class='f1' d='M101 111 L108 116 L101 121 Z' fill='#f97316'/>");
+  h += F("<path class='f2' d='M114 111 L121 116 L114 121 Z' fill='#f97316'/>");
+  h += F("<path class='f3' d='M127 111 L134 116 L127 121 Z' fill='#f97316'/></g>");
+  // Tru dien ben trai
+  h += F("<path d='M52 132 L58 102 L64 132 M47 110 L69 110 M49 118 L67 118 M54 110 L62 118 M62 110 L54 118' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round'/>");
+  h += F("<text id='svAc' x='58' y='152' fill='#fb923c' font-size='12' font-weight='800' text-anchor='middle'>Xuat ra luoi: 0 W</text>");
+  // Dong chay mau cam sang phai: Inverter -> Ngoi nha (Tai tieu thu)
+  h += F("<g id='animHome' style='display:none'>");
+  h += F("<path class='f1' d='M226 111 L233 116 L226 121 Z' fill='#f97316'/>");
+  h += F("<path class='f2' d='M239 111 L246 116 L239 121 Z' fill='#f97316'/>");
+  h += F("<path class='f3' d='M252 111 L259 116 L252 121 Z' fill='#f97316'/></g>");
+  // Ngoi nha ben phai
+  h += F("<path d='M286 115 L302 101 L318 115 M291 112 L291 131 L313 131 L313 112' fill='none' stroke='#94a3b8' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/>");
+  h += F("<path d='M303 114 L299 121 L304 121 L301 128' fill='none' stroke='#f97316' stroke-width='1.6'/>");
+  h += F("<text id='svLoad' x='302' y='152' fill='#cbd5e1' font-size='12' font-weight='700' text-anchor='middle'>Cong suat tai: -- W</text>");
+  // Trang thai duoi cung
+  h += F("<text id='svSt' x='180' y='184' fill='#fb923c' font-size='11' font-weight='700' text-anchor='middle'>Trang thai: Cho nang</text>");
   h += F("</svg></div>");
   h += F("<div class='card'><div class='grid'>");
   h += F("<div class='box'><div class='v-pv' id='pvW'>0 W</div><div class='sub'>PV</div></div>");
-  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>Day Luoi AC</div></div>");
+  h += F("<div class='box'><div class='v-ac' id='acW'>0 W</div><div class='sub'>Xuat Ra Luoi</div></div>");
   h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
   h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
   h += F("</div></div>");
@@ -420,15 +476,20 @@ void handleRoot() {
   h += F("arr.forEach(x=>{let pct=Math.round(x.v*100/mx);html+=`<div class='bar-col' onclick=\"document.getElementById('selDay').innerText='Ngay ${x.d}: ${x.v.toFixed(1)} kWh'\"><div class='bar-val' style='height:${pct}%'></div><div class='bar-lbl'>${x.d}</div></div>`;});");
   h += F("document.getElementById('chart30').innerHTML=html;}");
   h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
-  h += F("let pv=Math.round(d.pvW),ac=Math.round(d.acW),acTxt=(ac>10?'-'+ac+' W':'0 W');");
-  h += F("document.getElementById('pvW').innerText=pv+' W';document.getElementById('svPv').textContent=pv+' W';");
-  h += F("document.getElementById('acW').innerText=acTxt;document.getElementById('svAc').textContent=acTxt;");
-  h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';document.getElementById('svDay').textContent=d.eToday.toFixed(1)+' kWh';");
+  h += F("let pv=Math.round(d.pvW),ac=Math.round(d.acW),gw=Math.round(d.gridW),lw=Math.round(d.loadW);");
+  h += F("let acTxt=(ac>10?'-'+ac+' W':'0 W');");
+  h += F("document.getElementById('pvW').innerText=pv+' W';document.getElementById('svPv').textContent='Ppv: '+pv+' W';");
+  h += F("document.getElementById('acW').innerText=acTxt;");
+  h += F("document.getElementById('svAc').textContent=(d.hasMeter?(gw<-10?'Xuat ra luoi: '+gw+' W':(gw>10?'Mua luoi: +'+gw+' W':'Xuat ra luoi: 0 W')):'Xuat ra luoi: '+acTxt);");
+  h += F("document.getElementById('svLoad').textContent=(d.hasMeter?'Cong suat tai: '+lw+' W':'Cong suat tai: -- W');");
+  h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';");
   h += F("document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';");
-  h += F("document.getElementById('svSt').textContent=d.ok?(ac>10?'DAY LUOI':'ONLINE'):'OFFLINE';");
-  h += F("let l1=document.getElementById('lnPv'),l2=document.getElementById('lnGrid'),l3=document.getElementById('lnHome');");
-  h += F("if(pv>10){l1.setAttribute('stroke','#f59e0b');l1.classList.add('line-on');}else{l1.setAttribute('stroke','#334155');l1.classList.remove('line-on');}");
-  h += F("if(ac>10){l2.setAttribute('stroke','#22c55e');l2.classList.add('line-on');l3.setAttribute('stroke','#60a5fa');l3.classList.add('line-on');}else{l2.setAttribute('stroke','#334155');l2.classList.remove('line-on');l3.setAttribute('stroke','#334155');l3.classList.remove('line-on');}");
+  h += F("document.getElementById('svSt').textContent=d.ok?(ac>10?'Dang phat hoa luoi':'Online - Cho'):'Mat ket noi RS485';");
+  h += F("document.getElementById('animPv').style.display=(pv>10?'inline':'none');");
+  h += F("let expOn=d.hasMeter?(gw<-10):(ac>10);let impOn=d.hasMeter?(gw>10):false;let homeOn=d.hasMeter?(lw>10):false;");
+  h += F("document.getElementById('animExport').style.display=(expOn?'inline':'none');");
+  h += F("document.getElementById('animImport').style.display=(impOn?'inline':'none');");
+  h += F("document.getElementById('animHome').style.display=(homeOn?'inline':'none');");
   h += F("document.getElementById('pv1').innerText=d.vpv1.toFixed(1)+' V | '+d.ipv1.toFixed(1)+' A | '+Math.round(d.pv1W)+' W';");
   h += F("document.getElementById('pv2').innerText=d.vpv2.toFixed(1)+' V | '+d.ipv2.toFixed(1)+' A | '+Math.round(d.pv2W)+' W';");
   h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
