@@ -8,7 +8,7 @@
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine";
+const char* AP_SSID = "Growatt-Shine-Phu";
 const char* AP_PASS = "12345678";
 
 IPAddress local_IP(192, 168, 1, 15);
@@ -192,12 +192,14 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
 bool applySavedToGrowatt() {
   bool ok = true;
   if (useMeter) {
+    // Reg 123 don vi 0.1%: 10% -> 100 (500W), 100% -> 1000 (5000W)
     ok &= mbWriteSingle(1, 122, fullExport ? 0 : 1);
     delay(50);
-    ok &= mbWriteSingle(1, 123, fullExport ? 100 : (uint16_t)limitPct);
+    ok &= mbWriteSingle(1, 123, fullExport ? 1000 : (uint16_t)(limitPct * 10));
     delay(50);
     ok &= mbWriteSingle(1, 3, 100);
   } else {
+    // Reg 3 don vi 1%: 10% -> 10, 100% -> 100
     mbWriteSingle(1, 122, 0);
     delay(50);
     ok &= mbWriteSingle(1, 3, fullExport ? 100 : (uint16_t)limitPct);
@@ -386,13 +388,11 @@ void handleRoot() {
   h += F("<line x1='218' y1='76' x2='276' y2='76' stroke='#1e293b' stroke-width='4' stroke-linecap='round'/>");
   h += F("<line id='lnPv' x1='86' y1='76' x2='142' y2='76' stroke='none'/>");
   h += F("<line id='lnGrid' x1='218' y1='76' x2='276' y2='76' stroke='none'/>");
-  // Mat troi & Tam pin xanh
   h += F("<circle cx='78' cy='24' r='7' fill='#fbbf24'/>");
   h += F("<path d='M78 11 L78 14 M78 34 L78 37 M65 24 L68 24 M88 24 L91 24 M69 15 L71 17 M85 31 L87 33 M87 15 L85 17 M71 31 L69 33' stroke='#fbbf24' stroke-width='1.5' stroke-linecap='round'/>");
   h += F("<path d='M33 84 L44 56 L70 56 L81 84 Z' fill='#0c4a6e' stroke='#38bdf8' stroke-width='1.8' stroke-linejoin='round'/>");
   h += F("<path d='M38 70 L76 70 M53 56 L49 84 M61 56 L65 84' stroke='#38bdf8' stroke-width='1.2'/>");
   h += F("<text id='svPv' x='57' y='108' fill='#38bdf8' font-size='14' font-weight='800' text-anchor='middle'>0 W</text>");
-  // Hinh bien tan GROWATT MIN 5K co la xanh o giua (giong anh)
   h += F("<rect x='144' y='34' width='72' height='84' rx='12' fill='#0f172a' stroke='#ea580c' stroke-width='2.5'/>");
   h += F("<rect x='155' y='44' width='50' height='52' rx='8' fill='#f8fafc'/>");
   h += F("<text x='180' y='55' fill='#334155' font-size='7.2' font-weight='900' text-anchor='middle'>GROWATT</text>");
@@ -400,7 +400,6 @@ void handleRoot() {
   h += F("<path d='M180 64 C185 68 185 74 180 78 C175 74 175 68 180 64 Z' fill='#22c55e'/>");
   h += F("<rect x='166' y='88' width='28' height='3' rx='1.5' fill='#cbd5e1'/>");
   h += F("<text x='180' y='109' fill='#fb923c' font-size='8.5' font-weight='800' text-anchor='middle'>MIN 5K</text>");
-  // Tru dien ben phai
   h += F("<path d='M294 88 L302 50 L310 88 M288 60 L316 60 M291 70 L313 70 M297 60 L307 70 M307 60 L297 70' fill='none' stroke='#cbd5e1' stroke-width='1.8' stroke-linecap='round'/>");
   h += F("<text id='svAc' x='302' y='108' fill='#22c55e' font-size='14' font-weight='800' text-anchor='middle'>0 W</text>");
   h += F("<text id='svSt' x='180' y='152' fill='#38bdf8' font-size='11' font-weight='800' letter-spacing='.5' text-anchor='middle'>GROWATT MIN 5000TL-X</text>");
