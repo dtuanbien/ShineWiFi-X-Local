@@ -1,5 +1,6 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
 #include <SoftwareSerial.h>
 #include <EEPROM.h>
 #include <time.h>
@@ -10,12 +11,6 @@ const char* WIFI_PASS = "76767676";
 
 const char* AP_SSID = "Growatt-Shine-Phu";
 const char* AP_PASS = "12345678";
-
-IPAddress local_IP(192, 168, 1, 15);
-IPAddress gateway(192, 168, 1, 1);
-IPAddress subnet(255, 255, 255, 0);
-IPAddress dns1(8, 8, 8, 8);
-IPAddress dns2(1, 1, 1, 1);
 
 SoftwareSerial rs485Serial(2, 0);
 ESP8266WebServer server(80);
@@ -192,14 +187,12 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
 bool applySavedToGrowatt() {
   bool ok = true;
   if (useMeter) {
-    // Reg 123 don vi 0.1%: 10% -> 100 (500W), 100% -> 1000 (5000W)
     ok &= mbWriteSingle(1, 122, fullExport ? 0 : 1);
     delay(50);
     ok &= mbWriteSingle(1, 123, fullExport ? 1000 : (uint16_t)(limitPct * 10));
     delay(50);
     ok &= mbWriteSingle(1, 3, 100);
   } else {
-    // Reg 3 don vi 1%: 10% -> 10, 100% -> 100
     mbWriteSingle(1, 122, 0);
     delay(50);
     ok &= mbWriteSingle(1, 3, fullExport ? 100 : (uint16_t)limitPct);
@@ -381,7 +374,7 @@ void handleRoot() {
   h += F("@keyframes dashRight{to{stroke-dashoffset:-24}}");
   h += F(".flow-r{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashRight .65s linear infinite}");
   h += F("</style></head><body>");
-  h += F("<div class='hdr'><span class='hdr-t'>GROWATT MIN 5000TL-X LOCAL</span><a href='http://192.168.1.2' class='btn-sen'>Web Sen 4K &nearr;</a></div>");
+  h += F("<div class='hdr'><span class='hdr-t'>GROWATT MIN 5000TL-X LOCAL</span><a href='http://senergy.local' class='btn-sen'>Web Sen 4K &nearr;</a></div>");
   h += F("<div class='card' style='padding:14px 8px;background:radial-gradient(circle at center,#17253b 0%,#0b1222 100%)'>");
   h += F("<svg viewBox='0 0 360 166' width='100%' style='display:block'>");
   h += F("<line x1='86' y1='76' x2='142' y2='76' stroke='#1e293b' stroke-width='4' stroke-linecap='round'/>");
@@ -423,8 +416,8 @@ void handleRoot() {
   h += F("<div id='msg' style='font-size:12px;color:#94a3b8;margin-top:8px'>San sang</div></div>");
   h += F("<div class='card'><div class='ttl'>THIET LAP WI-FI & THONG SO</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine-Phu</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
-  h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.1.15</b></div></div>");
-  h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://192.168.1.2' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>growatt.local</b></div></div>");
+  h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://senergy.local' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
   h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
@@ -462,7 +455,7 @@ void setup() {
 
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
-  WiFi.config(local_IP, gateway, subnet, dns1, dns2);
+  WiFi.hostname("growatt");
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   configTime(7 * 3600, 0, "pool.ntp.org", "google.com", "time.nist.gov");
 
@@ -474,6 +467,8 @@ void setup() {
   if (WiFi.status() == WL_CONNECTED) {
     digitalWrite(LED_RED, HIGH);
   }
+
+  MDNS.begin("growatt");
 
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
@@ -500,6 +495,7 @@ void setup() {
 }
 
 void loop() {
+  MDNS.update();
   server.handleClient();
   if (millis() - lastPoll >= 2000) {
     lastPoll = millis();
