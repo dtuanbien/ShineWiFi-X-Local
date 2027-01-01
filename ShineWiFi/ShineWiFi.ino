@@ -415,7 +415,7 @@ void handleRoot() {
   h += F("<div class='ctrl-row'><span style='font-size:13px;color:#cbd5e1;flex:1'>CS phat / du hoa luoi:</span><input type='number' id='pctIn' min='0' max='100' value='10' oninput='updW()'><b>%</b><span id='wCalc' style='color:#f59e0b;font-size:12px;font-weight:700'>(500 W)</span><button onclick='saveCtrl()'>Luu</button></div>");
   h += F("<div id='msg' style='font-size:12px;color:#94a3b8;margin-top:8px'>San sang</div></div>");
   h += F("<div class='card'><div class='ttl'>THIET LAP WI-FI & THONG SO</div>");
-  h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine-Phu</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
   h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.5.15</b></div></div>");
   h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://192.168.5.2' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
@@ -456,13 +456,35 @@ void setup() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
   WiFi.hostname("growatt");
+
+  // 1. Uu tien IP tinh 192.168.5.15
+  IPAddress local_IP(192, 168, 5, 15);
+  IPAddress gateway(192, 168, 5, 1);
+  IPAddress subnet(255, 255, 255, 0);
+  IPAddress primaryDNS(8, 8, 8, 8);
+  IPAddress secondaryDNS(1, 1, 1, 1);
+  WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  configTime(7 * 3600, 0, "pool.ntp.org", "google.com", "time.nist.gov");
 
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) {
     delay(250);
   }
+
+  // 2. Neu sau 10s chua vao duoc (khac dai mang), tu dong chuyen sang IP dong (DHCP)
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect();
+    delay(100);
+    WiFi.config(0U, 0U, 0U);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+    t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) {
+      delay(250);
+    }
+  }
+
+  configTime(7 * 3600, 0, "pool.ntp.org", "google.com", "time.nist.gov");
 
   if (WiFi.status() == WL_CONNECTED) {
     digitalWrite(LED_RED, HIGH);
