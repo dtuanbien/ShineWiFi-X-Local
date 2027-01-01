@@ -28,22 +28,7 @@ bool fullExport = false, useMeter = true;
 int limitPct = 10;
 String diagMsg = "San sang";
 
-// Cau truc cu de giu du lieu ngay 01/01 khi nang cap tu ban cu
-struct OldDayRec {
-  uint8_t day;
-  uint8_t month;
-  uint16_t kwh10;
-};
-
-struct OldSavedData {
-  uint8_t magic;
-  uint8_t full;
-  uint8_t meter;
-  uint8_t pct;
-  OldDayRec hist[30];
-};
-
-// Cau truc moi: luu rieng tung ngay trong thang (1..31) & tung thang trong nam (1..12)
+// Cau truc chot co dinh (0xAA): nap code cac lan sau khong bao gio mat du lieu
 struct SavedData {
   uint8_t magic;
   uint8_t full;
@@ -52,6 +37,7 @@ struct SavedData {
   uint8_t savedMonth;
   uint16_t savedYear;
   uint32_t monthStartTotal10; // Moc eTotal dau thang (nhan 10)
+  uint32_t lastTotal10;       // Tong san luong cuoi cung luu cho ban dem
   uint16_t dayKwh10[31];      // San luong tung ngay 1..31 trong thang (nhan 10)
   uint16_t monthKwh10[12];    // San luong tung thang T1..T12 trong nam (nhan 10)
 };
@@ -66,27 +52,23 @@ void commitStore() {
 void initStore() {
   EEPROM.begin(512);
   EEPROM.get(0, store);
-  if (store.magic != 0xA9 || store.pct > 100) {
-    OldSavedData oldData;
-    EEPROM.get(0, oldData);
+  // Chi khoi tao 1 lan duy nhat khi nang cap tu ban cu len 0xAA
+  if (store.magic != 0xAA || store.pct > 100) {
+    uint8_t oldFull = (store.pct <= 100) ? store.full : 0;
+    uint8_t oldMeter = (store.pct <= 100) ? store.meter : 1;
+    uint8_t oldPct = (store.pct <= 100) ? store.pct : 10;
 
     memset(&store, 0, sizeof(store));
-    store.magic = 0xA9;
-    store.full = (oldData.pct <= 100) ? oldData.full : 0;
-    store.meter = (oldData.pct <= 100) ? oldData.meter : 1;
-    store.pct = (oldData.pct <= 100) ? oldData.pct : 10;
-
-    // Giu lai du lieu thang 01/2027 tu ban cu neu co
-    if (oldData.magic == 0xA6 || oldData.magic == 0xA7 || oldData.magic == 0xA8) {
-      for (int i = 0; i < 30; i++) {
-        if (oldData.hist[i].month == 1 && oldData.hist[i].day >= 1 && oldData.hist[i].day <= 31) {
-          store.dayKwh10[oldData.hist[i].day - 1] = oldData.hist[i].kwh10;
-          store.savedMonth = 1;
-          store.savedYear = 2027;
-        }
-      }
-      store.monthKwh10[0] = store.dayKwh10[0];
-    }
+    store.magic = 0xAA;
+    store.full = oldFull;
+    store.meter = oldMeter;
+    store.pct = oldPct;
+    store.savedMonth = 1;
+    store.savedYear = 2027;
+    store.dayKwh10[0] = 31;            // 3.1 kWh ngay 01/01/2027
+    store.monthKwh10[0] = 31;          // 3.1 kWh thang 01/2027
+    store.lastTotal10 = 256204;        // 25620.4 kWh tong san luong
+    store.monthStartTotal10 = 256173;  // Moc dau thang = 25620.4 - 3.1
     commitStore();
   }
   fullExport = (store.full == 1);
@@ -100,7 +82,7 @@ void updateDayAndMonth(float todayVal, float totalVal) {
   uint32_t tot10 = (uint32_t)round(totalVal * 10.0f);
 
   time_t now = time(nullptr);
-  if (now < 1700000000) return; // Cho dong bo gio NTP xong moi ghi
+  if (now < 1700000000) return;
 
   struct tm* ti = localtime(&now);
   uint8_t d = ti->tm_mday;        // 1..31
@@ -111,13 +93,19 @@ void updateDayAndMonth(float todayVal, float totalVal) {
 
   bool changed = false;
 
-  // 1. Khi sang nam moi -> xoa sach 12 thang cua nam cu
+  // 1. Luu tong san luong moi nhat de ban dem van hien thi dung
+  if (tot10 > store.lastTotal10) {
+    store.lastTotal10 = tot10;
+    changed = true;
+  }
+
+  // 2. Khi sang nam moi -> xoa sach 12 thang cua nam cu
   if (store.savedYear != 0 && store.savedYear != y) {
     memset(store.monthKwh10, 0, sizeof(store.monthKwh10));
     changed = true;
   }
 
-  // 2. Khi sang thang moi -> xoa sach 31 ngay cua thang cu & chot moc eTotal dau thang
+  // 3. Khi sang thang moi -> xoa sach 31 ngay cua thang cu & chot moc eTotal dau thang
   if (store.savedMonth != m || store.savedYear != y) {
     memset(store.dayKwh10, 0, sizeof(store.dayKwh10));
     store.savedMonth = m;
@@ -129,13 +117,13 @@ void updateDayAndMonth(float todayVal, float totalVal) {
     changed = true;
   }
 
-  // 3. Luu san luong ngay hien tai vao dung o ngay (d - 1)
+  // 4. Luu san luong ngay hien tai vao dung o ngay (d - 1)
   if (val10 > store.dayKwh10[d - 1]) {
     store.dayKwh10[d - 1] = val10;
     changed = true;
   }
 
-  // 4. Tinh san luong thang = eTotal - moc dau thang, luu vao dung o thang (m - 1)
+  // 5. Tinh san luong thang = eTotal - moc dau thang, luu vao dung o thang (m - 1)
   if (tot10 >= store.monthStartTotal10 && store.monthStartTotal10 > 0) {
     uint32_t curMon10 = tot10 - store.monthStartTotal10;
     if (curMon10 > 65535) curMon10 = 65535;
@@ -306,7 +294,11 @@ void handleStatus() {
   uint8_t curD = (ti != nullptr) ? ti->tm_mday : 1;
   uint8_t curM = (ti != nullptr) ? (ti->tm_mon + 1) : (store.savedMonth > 0 ? store.savedMonth : 1);
   uint16_t curY = (ti != nullptr) ? (ti->tm_year + 1900) : (store.savedYear > 0 ? store.savedYear : 2027);
-  float eMonth = (curM >= 1 && curM <= 12) ? (store.monthKwh10[curM - 1] * 0.1f) : 0.0f;
+
+  // Ban dem bien tan ngu van hien dung so Hom Nay, Thang Nay & Tong San Luong tu EEPROM
+  float showToday = grwOk ? eToday : ((curD >= 1 && curD <= 31 && store.savedMonth == curM) ? (store.dayKwh10[curD - 1] * 0.1f) : 0.0f);
+  float eMonth = (curM >= 1 && curM <= 12 && store.savedYear == curY) ? (store.monthKwh10[curM - 1] * 0.1f) : 0.0f;
+  float showTotal = (grwOk && eTotal > 0) ? eTotal : (store.lastTotal10 * 0.1f);
 
   String j = "{";
   j += "\"ok\":" + String(grwOk ? "true" : "false") + ",";
@@ -323,9 +315,9 @@ void handleStatus() {
   j += "\"iac\":" + String(iac, 1) + ",";
   j += "\"fac\":" + String(fac, 2) + ",";
   j += "\"tempC\":" + String(tempC, 1) + ",";
-  j += "\"eToday\":" + String(eToday, 1) + ",";
+  j += "\"eToday\":" + String(showToday, 1) + ",";
   j += "\"eMonth\":" + String(eMonth, 1) + ",";
-  j += "\"eTotal\":" + String(eTotal, 1) + ",";
+  j += "\"eTotal\":" + String(showTotal, 1) + ",";
   j += "\"curD\":" + String(curD) + ",";
   j += "\"curM\":" + String(curM) + ",";
   j += "\"curY\":" + String(curY) + ",";
@@ -339,7 +331,7 @@ void handleStatus() {
   for (int i = 0; i < 31; i++) {
     if (i > 0) j += ",";
     float vDay = store.dayKwh10[i] * 0.1f;
-    if (curD == (i + 1) && eToday > vDay) vDay = eToday;
+    if (curD == (i + 1) && showToday > vDay) vDay = showToday;
     j += String(vDay, 1);
   }
   j += "],\"mHist\":[";
