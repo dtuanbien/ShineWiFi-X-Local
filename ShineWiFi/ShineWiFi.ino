@@ -9,7 +9,7 @@
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
 
-const char* AP_SSID = "Growatt-Shine-Phu";
+const char* AP_SSID = "Growatt-Shine";
 const char* AP_PASS = "12345678";
 
 SoftwareSerial rs485Serial(2, 0);
@@ -374,7 +374,7 @@ void handleRoot() {
   h += F("@keyframes dashRight{to{stroke-dashoffset:-24}}");
   h += F(".flow-r{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashRight .65s linear infinite}");
   h += F("</style></head><body>");
-  h += F("<div class='hdr'><span class='hdr-t'>GROWATT MIN 5000TL-X LOCAL</span><a href='http://senergy.local' class='btn-sen'>Web Sen 4K &nearr;</a></div>");
+  h += F("<div class='hdr'><span class='hdr-t'>GROWATT MIN 5000TL-X LOCAL</span><a href='http://192.168.5.2' class='btn-sen'>Web Sen 4K &nearr;</a></div>");
   h += F("<div class='card' style='padding:14px 8px;background:radial-gradient(circle at center,#17253b 0%,#0b1222 100%)'>");
   h += F("<svg viewBox='0 0 360 166' width='100%' style='display:block'>");
   h += F("<line x1='86' y1='76' x2='142' y2='76' stroke='#1e293b' stroke-width='4' stroke-linecap='round'/>");
@@ -416,8 +416,8 @@ void handleRoot() {
   h += F("<div id='msg' style='font-size:12px;color:#94a3b8;margin-top:8px'>San sang</div></div>");
   h += F("<div class='card'><div class='ttl'>THIET LAP WI-FI & THONG SO</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine-Phu</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
-  h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>growatt.local</b></div></div>");
-  h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://senergy.local' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.5.15</b></div></div>");
+  h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://192.168.5.2' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
   h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
