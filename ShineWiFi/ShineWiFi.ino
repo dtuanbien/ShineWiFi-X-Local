@@ -12,6 +12,12 @@ const char* WIFI_PASS = "76767676";
 const char* AP_SSID = "Growatt-Shine";
 const char* AP_PASS = "12345678";
 
+IPAddress local_IP(192, 168, 1, 15);
+IPAddress gateway(192, 168, 1, 1);
+IPAddress subnet(255, 255, 255, 0);
+IPAddress primaryDNS(8, 8, 8, 8);
+IPAddress secondaryDNS(1, 1, 1, 1);
+
 SoftwareSerial rs485Serial(2, 0);
 ESP8266WebServer server(80);
 
@@ -52,7 +58,6 @@ void commitStore() {
 void initStore() {
   EEPROM.begin(512);
   EEPROM.get(0, store);
-  // Chi khoi tao 1 lan duy nhat khi nang cap tu ban cu len 0xAA
   if (store.magic != 0xAA || store.pct > 100) {
     uint8_t oldFull = (store.pct <= 100) ? store.full : 0;
     uint8_t oldMeter = (store.pct <= 100) ? store.meter : 1;
@@ -93,19 +98,16 @@ void updateDayAndMonth(float todayVal, float totalVal) {
 
   bool changed = false;
 
-  // 1. Luu tong san luong moi nhat de ban dem van hien thi dung
   if (tot10 > store.lastTotal10) {
     store.lastTotal10 = tot10;
     changed = true;
   }
 
-  // 2. Khi sang nam moi -> xoa sach 12 thang cua nam cu
   if (store.savedYear != 0 && store.savedYear != y) {
     memset(store.monthKwh10, 0, sizeof(store.monthKwh10));
     changed = true;
   }
 
-  // 3. Khi sang thang moi -> xoa sach 31 ngay cua thang cu & chot moc eTotal dau thang
   if (store.savedMonth != m || store.savedYear != y) {
     memset(store.dayKwh10, 0, sizeof(store.dayKwh10));
     store.savedMonth = m;
@@ -117,13 +119,11 @@ void updateDayAndMonth(float todayVal, float totalVal) {
     changed = true;
   }
 
-  // 4. Luu san luong ngay hien tai vao dung o ngay (d - 1)
   if (val10 > store.dayKwh10[d - 1]) {
     store.dayKwh10[d - 1] = val10;
     changed = true;
   }
 
-  // 5. Tinh san luong thang = eTotal - moc dau thang, luu vao dung o thang (m - 1)
   if (tot10 >= store.monthStartTotal10 && store.monthStartTotal10 > 0) {
     uint32_t curMon10 = tot10 - store.monthStartTotal10;
     if (curMon10 > 65535) curMon10 = 65535;
@@ -295,7 +295,6 @@ void handleStatus() {
   uint8_t curM = (ti != nullptr) ? (ti->tm_mon + 1) : (store.savedMonth > 0 ? store.savedMonth : 1);
   uint16_t curY = (ti != nullptr) ? (ti->tm_year + 1900) : (store.savedYear > 0 ? store.savedYear : 2027);
 
-  // Ban dem bien tan ngu van hien dung so Hom Nay, Thang Nay & Tong San Luong tu EEPROM
   float showToday = grwOk ? eToday : ((curD >= 1 && curD <= 31 && store.savedMonth == curM) ? (store.dayKwh10[curD - 1] * 0.1f) : 0.0f);
   float eMonth = (curM >= 1 && curM <= 12 && store.savedYear == curY) ? (store.monthKwh10[curM - 1] * 0.1f) : 0.0f;
   float showTotal = (grwOk && eTotal > 0) ? eTotal : (store.lastTotal10 * 0.1f);
@@ -425,7 +424,7 @@ void handleRoot() {
   h += F("@keyframes dashRight{to{stroke-dashoffset:-24}}");
   h += F(".flow-r{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashRight .65s linear infinite}");
   h += F("</style></head><body>");
-  h += F("<div class='hdr'><span class='hdr-t'>GROWATT MIN 5000TL-X LOCAL</span><a href='http://192.168.5.2' class='btn-sen'>Web Sen 4K &nearr;</a></div>");
+  h += F("<div class='hdr'><span class='hdr-t'>GROWATT MIN 5000TL-X LOCAL</span><a href='http://192.168.1.2' class='btn-sen'>Web Sen 4K &nearr;</a></div>");
   h += F("<div class='card' style='padding:14px 8px;background:radial-gradient(circle at center,#17253b 0%,#0b1222 100%)'>");
   h += F("<svg viewBox='0 0 360 166' width='100%' style='display:block'>");
   h += F("<line x1='86' y1='76' x2='142' y2='76' stroke='#1e293b' stroke-width='4' stroke-linecap='round'/>");
@@ -470,8 +469,8 @@ void handleRoot() {
   h += F("<div id='msg' style='font-size:12px;color:#94a3b8;margin-top:8px'>San sang</div></div>");
   h += F("<div class='card'><div class='ttl'>THIET LAP WI-FI & THONG SO</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>AP: Growatt-Shine</span><b id='apIp' style='color:#38bdf8'>192.168.4.1</b></div>");
-  h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.5.15</b></div></div>");
-  h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://192.168.5.2' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
+  h += F("<div class='row'><span style='color:#94a3b8'>Wi-Fi nha: TUAN BIEN</span><b id='staIp' style='color:#4ade80'>192.168.1.15</b></div></div>");
+  h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://192.168.1.2' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
   h += F("function renderDChart(arr,curD,curM,curY){if(!arr)return;");
@@ -524,32 +523,13 @@ void setup() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
   WiFi.hostname("growatt");
-
-  // 1. Uu tien IP tinh 192.168.5.15
-  IPAddress local_IP(192, 168, 5, 15);
-  IPAddress gateway(192, 168, 5, 1);
-  IPAddress subnet(255, 255, 255, 0);
-  IPAddress primaryDNS(8, 8, 8, 8);
-  IPAddress secondaryDNS(1, 1, 1, 1);
-  WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS);
 
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) {
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
     delay(250);
-  }
-
-  // 2. Neu sau 10s chua vao duoc (khac dai mang), tu dong chuyen sang IP dong (DHCP)
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.disconnect();
-    delay(100);
-    WiFi.config(0U, 0U, 0U);
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
-
-    t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) {
-      delay(250);
-    }
   }
 
   configTime(7 * 3600, 0, "pool.ntp.org", "google.com", "time.nist.gov");
