@@ -28,18 +28,32 @@ bool fullExport = false, useMeter = true;
 int limitPct = 10;
 String diagMsg = "San sang";
 
-struct DayRec {
+// Cau truc cu de giu du lieu ngay 01/01 khi nang cap tu ban cu
+struct OldDayRec {
   uint8_t day;
   uint8_t month;
   uint16_t kwh10;
 };
 
+struct OldSavedData {
+  uint8_t magic;
+  uint8_t full;
+  uint8_t meter;
+  uint8_t pct;
+  OldDayRec hist[30];
+};
+
+// Cau truc moi: luu rieng tung ngay trong thang (1..31) & tung thang trong nam (1..12)
 struct SavedData {
   uint8_t magic;
   uint8_t full;
   uint8_t meter;
   uint8_t pct;
-  DayRec hist[30];
+  uint8_t savedMonth;
+  uint16_t savedYear;
+  uint32_t monthStartTotal10; // Moc eTotal dau thang (nhan 10)
+  uint16_t dayKwh10[31];      // San luong tung ngay 1..31 trong thang (nhan 10)
+  uint16_t monthKwh10[12];    // San luong tung thang T1..T12 trong nam (nhan 10)
 };
 
 SavedData store;
@@ -52,12 +66,27 @@ void commitStore() {
 void initStore() {
   EEPROM.begin(512);
   EEPROM.get(0, store);
-  if (store.magic != 0xA6 || store.pct > 100) {
+  if (store.magic != 0xA9 || store.pct > 100) {
+    OldSavedData oldData;
+    EEPROM.get(0, oldData);
+
     memset(&store, 0, sizeof(store));
-    store.magic = 0xA6;
-    store.full = 0;
-    store.meter = 1;
-    store.pct = 10;
+    store.magic = 0xA9;
+    store.full = (oldData.pct <= 100) ? oldData.full : 0;
+    store.meter = (oldData.pct <= 100) ? oldData.meter : 1;
+    store.pct = (oldData.pct <= 100) ? oldData.pct : 10;
+
+    // Giu lai du lieu thang 01/2027 tu ban cu neu co
+    if (oldData.magic == 0xA6 || oldData.magic == 0xA7 || oldData.magic == 0xA8) {
+      for (int i = 0; i < 30; i++) {
+        if (oldData.hist[i].month == 1 && oldData.hist[i].day >= 1 && oldData.hist[i].day <= 31) {
+          store.dayKwh10[oldData.hist[i].day - 1] = oldData.hist[i].kwh10;
+          store.savedMonth = 1;
+          store.savedYear = 2027;
+        }
+      }
+      store.monthKwh10[0] = store.dayKwh10[0];
+    }
     commitStore();
   }
   fullExport = (store.full == 1);
@@ -65,35 +94,53 @@ void initStore() {
   limitPct = store.pct;
 }
 
-void updateHistory30Days(float todayVal) {
+void updateDayAndMonth(float todayVal, float totalVal) {
   if (!grwOk || todayVal < 0) return;
   uint16_t val10 = (uint16_t)round(todayVal * 10.0f);
+  uint32_t tot10 = (uint32_t)round(totalVal * 10.0f);
 
   time_t now = time(nullptr);
-  uint8_t d = 0, m = 0;
-  if (now >= 1700000000) {
-    struct tm* ti = localtime(&now);
-    d = ti->tm_mday;
-    m = ti->tm_mon + 1;
-  }
+  if (now < 1700000000) return; // Cho dong bo gio NTP xong moi ghi
+
+  struct tm* ti = localtime(&now);
+  uint8_t d = ti->tm_mday;        // 1..31
+  uint8_t m = ti->tm_mon + 1;     // 1..12
+  uint16_t y = ti->tm_year + 1900;
+
+  if (d < 1 || d > 31 || m < 1 || m > 12) return;
 
   bool changed = false;
-  if (store.hist[29].day == 0 && d > 0) {
-    store.hist[29].day = d;
-    store.hist[29].month = m;
+
+  // 1. Khi sang nam moi -> xoa sach 12 thang cua nam cu
+  if (store.savedYear != 0 && store.savedYear != y) {
+    memset(store.monthKwh10, 0, sizeof(store.monthKwh10));
     changed = true;
   }
 
-  if (d > 0 && store.hist[29].day > 0 && (store.hist[29].day != d || store.hist[29].month != m)) {
-    for (int i = 0; i < 29; i++) {
-      store.hist[i] = store.hist[i + 1];
-    }
-    uint16_t initToday = (val10 < store.hist[28].kwh10) ? val10 : 0;
-    store.hist[29] = {d, m, initToday};
+  // 2. Khi sang thang moi -> xoa sach 31 ngay cua thang cu & chot moc eTotal dau thang
+  if (store.savedMonth != m || store.savedYear != y) {
+    memset(store.dayKwh10, 0, sizeof(store.dayKwh10));
+    store.savedMonth = m;
+    store.savedYear = y;
+    store.monthStartTotal10 = (tot10 >= val10) ? (tot10 - val10) : tot10;
     changed = true;
-  } else {
-    if (val10 > store.hist[29].kwh10) {
-      store.hist[29].kwh10 = val10;
+  } else if (tot10 > 0 && (store.monthStartTotal10 == 0 || tot10 < store.monthStartTotal10)) {
+    store.monthStartTotal10 = (tot10 >= val10) ? (tot10 - val10) : tot10;
+    changed = true;
+  }
+
+  // 3. Luu san luong ngay hien tai vao dung o ngay (d - 1)
+  if (val10 > store.dayKwh10[d - 1]) {
+    store.dayKwh10[d - 1] = val10;
+    changed = true;
+  }
+
+  // 4. Tinh san luong thang = eTotal - moc dau thang, luu vao dung o thang (m - 1)
+  if (tot10 >= store.monthStartTotal10 && store.monthStartTotal10 > 0) {
+    uint32_t curMon10 = tot10 - store.monthStartTotal10;
+    if (curMon10 > 65535) curMon10 = 65535;
+    if ((uint16_t)curMon10 > store.monthKwh10[m - 1]) {
+      store.monthKwh10[m - 1] = (uint16_t)curMon10;
       changed = true;
     }
   }
@@ -235,7 +282,7 @@ void pollGrowatt() {
     delay(30);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
-    updateHistory30Days(eToday);
+    updateDayAndMonth(eToday, eTotal);
 
     if (!prevGrwOk) {
       delay(50);
@@ -256,6 +303,11 @@ void handleStatus() {
   time_t now = time(nullptr);
   struct tm* ti = (now >= 1700000000) ? localtime(&now) : nullptr;
 
+  uint8_t curD = (ti != nullptr) ? ti->tm_mday : 1;
+  uint8_t curM = (ti != nullptr) ? (ti->tm_mon + 1) : (store.savedMonth > 0 ? store.savedMonth : 1);
+  uint16_t curY = (ti != nullptr) ? (ti->tm_year + 1900) : (store.savedYear > 0 ? store.savedYear : 2027);
+  float eMonth = (curM >= 1 && curM <= 12) ? (store.monthKwh10[curM - 1] * 0.1f) : 0.0f;
+
   String j = "{";
   j += "\"ok\":" + String(grwOk ? "true" : "false") + ",";
   j += "\"status\":" + String(grwStatus) + ",";
@@ -272,22 +324,28 @@ void handleStatus() {
   j += "\"fac\":" + String(fac, 2) + ",";
   j += "\"tempC\":" + String(tempC, 1) + ",";
   j += "\"eToday\":" + String(eToday, 1) + ",";
+  j += "\"eMonth\":" + String(eMonth, 1) + ",";
   j += "\"eTotal\":" + String(eTotal, 1) + ",";
+  j += "\"curD\":" + String(curD) + ",";
+  j += "\"curM\":" + String(curM) + ",";
+  j += "\"curY\":" + String(curY) + ",";
   j += "\"full\":" + String(fullExport ? "true" : "false") + ",";
   j += "\"pct\":" + String(limitPct) + ",";
   j += "\"meter\":" + String(useMeter ? "true" : "false") + ",";
   j += "\"staIp\":\"" + staIp + rssiStr + "\",";
   j += "\"apIp\":\"" + WiFi.softAPIP().toString() + "\",";
   j += "\"msg\":\"" + diagMsg + "\",";
-  j += "\"hist\":[";
-  for (int i = 0; i < 30; i++) {
+  j += "\"dHist\":[";
+  for (int i = 0; i < 31; i++) {
     if (i > 0) j += ",";
-    char dt[12];
-    if (i == 29 && ti != nullptr) snprintf(dt, sizeof(dt), "%02d/%02d", ti->tm_mday, ti->tm_mon + 1);
-    else if (store.hist[i].day > 0) snprintf(dt, sizeof(dt), "%02d/%02d", store.hist[i].day, store.hist[i].month);
-    else strcpy(dt, "--/--");
-    float vShow = (i == 29) ? max(eToday, store.hist[29].kwh10 * 0.1f) : (store.hist[i].kwh10 * 0.1f);
-    j += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(vShow, 1) + "}";
+    float vDay = store.dayKwh10[i] * 0.1f;
+    if (curD == (i + 1) && eToday > vDay) vDay = eToday;
+    j += String(vDay, 1);
+  }
+  j += "],\"mHist\":[";
+  for (int m = 0; m < 12; m++) {
+    if (m > 0) j += ",";
+    j += String(store.monthKwh10[m] * 0.1f, 1);
   }
   j += "]}";
   server.send(200, "application/json", j);
@@ -347,7 +405,7 @@ void handleUpdatePage() {
 
 void handleRoot() {
   String h;
-  h.reserve(9600);
+  h.reserve(10800);
   h += F("<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>");
   h += F("<title>GROWATT MIN 5000TL-X LOCAL</title><style>");
   h += F("body{margin:0;background:#0a0f1d;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}");
@@ -356,21 +414,22 @@ void handleRoot() {
   h += F(".btn-sen{background:#0284c7;color:#fff;padding:6px 12px;border-radius:10px;text-decoration:none;font-size:12px;font-weight:800;white-space:nowrap}");
   h += F(".card{background:#111827;border:1px solid #1e293b;border-radius:14px;padding:14px;margin-bottom:12px}");
   h += F(".ttl{font-size:12px;font-weight:700;color:#94a3b8;text-transform:uppercase;margin-bottom:10px;display:flex;justify-content:space-between}");
-  h += F(".grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}");
-  h += F(".box{background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:12px;text-align:center}");
-  h += F(".v-day{font-size:22px;font-weight:800;color:#10b981}.v-tot{font-size:22px;font-weight:800;color:#60a5fa}");
-  h += F(".sub{font-size:12px;color:#94a3b8;margin-top:4px}");
+  h += F(".grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}");
+  h += F(".box{background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 6px;text-align:center}");
+  h += F(".v-day{font-size:18px;font-weight:800;color:#10b981}.v-mon{font-size:18px;font-weight:800;color:#f59e0b}.v-tot{font-size:18px;font-weight:800;color:#60a5fa}");
+  h += F(".sub{font-size:11px;color:#94a3b8;margin-top:4px}");
   h += F(".row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;font-size:14px}");
   h += F(".chk-box{display:flex;align-items:flex-start;gap:10px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px;margin-bottom:10px;cursor:pointer}");
   h += F(".chk-box input{width:20px;height:20px;margin-top:2px;accent-color:#22c55e}");
   h += F(".ctrl-row{display:flex;align-items:center;gap:8px;margin-top:8px}");
   h += F("input[type=number]{width:72px;padding:8px;border-radius:8px;border:1px solid #334155;background:#0b1222;color:#fff;font-size:15px;font-weight:700;text-align:center}");
   h += F("button{background:#0284c7;color:#fff;border:none;border-radius:8px;padding:9px 16px;font-weight:700;font-size:14px;cursor:pointer}");
-  h += F(".chart{display:flex;align-items:flex-end;gap:3px;height:110px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 6px 6px;overflow-x:auto}");
-  h += F(".bar-col{flex:1;min-width:14px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer}");
-  h += F(".bar-val{width:100%;background:linear-gradient(180deg,#38bdf8,#0284c7);border-radius:3px 3px 0 0;min-height:2px;transition:height .3s}");
-  h += F(".bar-col:last-child .bar-val{background:linear-gradient(180deg,#4ade80,#16a34a)}");
-  h += F(".bar-lbl{font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px}");
+  h += F(".chart{display:flex;align-items:flex-end;gap:4px;height:115px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 8px 6px;overflow-x:auto}");
+  h += F(".bar-col{flex:1;min-width:10px;max-width:72px;margin:0 auto;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer}");
+  h += F(".bar-val{width:100%;background:linear-gradient(180deg,#38bdf8,#0284c7);border-radius:4px 4px 0 0;min-height:2px;transition:height .3s}");
+  h += F(".bar-cur{background:linear-gradient(180deg,#4ade80,#16a34a)!important}");
+  h += F(".d-lbl{font-size:10px;color:#94a3b8;margin-top:4px;font-weight:700}");
+  h += F(".m-lbl{font-size:10px;color:#94a3b8;margin-top:4px;font-weight:700}");
   h += F("@keyframes dashRight{to{stroke-dashoffset:-24}}");
   h += F(".flow-r{stroke:#f97316;stroke-width:3.5;stroke-linecap:round;stroke-dasharray:6 6;animation:dashRight .65s linear infinite}");
   h += F("</style></head><body>");
@@ -397,8 +456,9 @@ void handleRoot() {
   h += F("<text id='svAc' x='302' y='108' fill='#22c55e' font-size='14' font-weight='800' text-anchor='middle'>0 W</text>");
   h += F("<text id='svSt' x='180' y='152' fill='#38bdf8' font-size='11' font-weight='800' letter-spacing='.5' text-anchor='middle'>GROWATT MIN 5000TL-X</text>");
   h += F("</svg></div>");
-  h += F("<div class='card'><div class='grid'>");
-  h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>San Luong Hom Nay</div></div>");
+  h += F("<div class='card'><div class='grid3'>");
+  h += F("<div class='box'><div class='v-day' id='eDay'>0.0 kWh</div><div class='sub'>Hom Nay</div></div>");
+  h += F("<div class='box'><div class='v-mon' id='eMon'>0.0 kWh</div><div class='sub'>Thang Nay</div></div>");
   h += F("<div class='box'><div class='v-tot' id='eTot'>0.0 kWh</div><div class='sub'>Tong San Luong</div></div>");
   h += F("</div></div>");
   h += F("<div class='card'><div class='ttl'>DAN PIN MAT TROI (PV1 & PV2)</div>");
@@ -407,8 +467,10 @@ void handleRoot() {
   h += F("<div class='card'><div class='ttl'>LUOI DIEN AC & NHIET DO</div>");
   h += F("<div class='row'><span style='color:#94a3b8'>AC:</span><b id='acInfo'>-- V | -- A | -- Hz</b></div>");
   h += F("<div class='row'><span style='color:#94a3b8'>Nhiet Do / Trang Thai:</span><b id='stInfo'>-- C | Code: --</b></div></div>");
-  h += F("<div class='card'><div class='ttl'><span>SAN LUONG 30 NGAY</span><span id='selDay' style='color:#38bdf8'>Bam cot xem chi tiet</span></div>");
-  h += F("<div class='chart' id='chart30'></div></div>");
+  h += F("<div class='card'><div class='ttl'><span id='moTtl'>NGAY</span><span id='selDay' style='color:#38bdf8'>Bam cot xem chi tiet</span></div>");
+  h += F("<div class='chart' id='chartD'></div></div>");
+  h += F("<div class='card'><div class='ttl'><span id='yrTtl'>THANG</span><span id='selMon' style='color:#f59e0b'>Bam cot xem chi tiet</span></div>");
+  h += F("<div class='chart' id='chartM'></div></div>");
   h += F("<div class='card'><div class='ttl'>CHE DO HOA LUOI & BAM TAI</div>");
   h += F("<label class='chk-box'><input type='checkbox' id='chkFull' onchange='saveCtrl()'><div><b style='color:#4ade80'>Bat Hoa Luoi (Tat Bam Tai - Chay het PV)</b><div class='sub'>Bo tich = Gioi han cong suat phat theo % ben duoi</div></div></label>");
   h += F("<label class='chk-box'><input type='checkbox' id='chkMeter' checked onchange='saveCtrl()'><div><b style='color:#38bdf8'>Su dung Meter ngoai (Reg 122/123)</b><div class='sub'>Bo tich neu khong gan Meter (dung Reg 3, khong bao loi)</div></div></label>");
@@ -420,15 +482,29 @@ void handleRoot() {
   h += F("<div style='text-align:center;margin:8px 0;display:flex;justify-content:center;gap:10px'><a href='http://192.168.5.2' style='display:inline-block;background:#0284c7;color:#fff;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Chuyen Web Sen 4K &nearr;</a><a href='/update' style='display:inline-block;background:#1e293b;color:#38bdf8;padding:10px 18px;border-radius:10px;text-decoration:none;font-size:13px;font-weight:700'>Nap Firmware OTA (.bin)</a></div>");
   h += F("<script>let initDone=false;");
   h += F("function updW(){let p=Math.max(0,Math.min(100,parseInt(document.getElementById('pctIn').value||0)));document.getElementById('wCalc').innerText='('+(p*50)+' W)';}");
-  h += F("function renderChart(arr){if(!arr)return;let mx=Math.max(1,...arr.map(x=>x.v));let html='';");
-  h += F("arr.forEach(x=>{let pct=Math.round(x.v*100/mx);html+=`<div class='bar-col' onclick=\"document.getElementById('selDay').innerText='Ngay ${x.d}: ${x.v.toFixed(1)} kWh'\"><div class='bar-val' style='height:${pct}%'></div><div class='bar-lbl'>${x.d}</div></div>`;});");
-  h += F("document.getElementById('chart30').innerHTML=html;}");
+  h += F("function renderDChart(arr,curD,curM,curY){if(!arr)return;");
+  h += F("let y=(curY>2020)?curY:new Date().getFullYear(),m=(curM>0)?curM:(new Date().getMonth()+1);");
+  h += F("let maxMDay=new Date(y,m,0).getDate();");
+  h += F("let showD=(curD>0)?Math.min(curD,maxMDay):1;");
+  h += F("let sub=arr.slice(0,showD);let mx=Math.max(1,...sub);let html='';");
+  h += F("sub.forEach((v,i)=>{let d=i+1;let pct=Math.round(v*100/mx);let cls=(d==curD)?'bar-val bar-cur':'bar-val';");
+  h += F("let lbl=(showD<=15||d==1||d%5==0||d==showD)?d:'';");
+  h += F("html+=`<div class='bar-col' onclick=\"document.getElementById('selDay').innerText='Ngay ${d}/${m}: ${v.toFixed(1)} kWh'\"><div class='${cls}' style='height:${pct}%'></div><div class='d-lbl'>${lbl}</div></div>`;});");
+  h += F("document.getElementById('chartD').innerHTML=html;}");
+  h += F("function renderMChart(arr,curM,curY){if(!arr)return;");
+  h += F("let showM=(curM>=1&&curM<=12)?curM:1;");
+  h += F("let sub=arr.slice(0,showM);let mx=Math.max(1,...sub);let html='';");
+  h += F("sub.forEach((v,i)=>{let m=i+1;let pct=Math.round(v*100/mx);let cls=(m==curM)?'bar-val bar-cur':'bar-val';");
+  h += F("html+=`<div class='bar-col' onclick=\"document.getElementById('selMon').innerText='Thang ${m}/${curY}: ${v.toFixed(1)} kWh'\"><div class='${cls}' style='height:${pct}%'></div><div class='m-lbl'>T${m}</div></div>`;});");
+  h += F("document.getElementById('chartM').innerHTML=html;}");
   h += F("function upd(){fetch('/api/status').then(r=>r.json()).then(d=>{");
   h += F("let pv=Math.round(d.pvW),ac=Math.round(d.acW);");
   h += F("document.getElementById('svPv').textContent=pv+' W';");
   h += F("document.getElementById('svAc').textContent=ac+' W';");
   h += F("document.getElementById('eDay').innerText=d.eToday.toFixed(1)+' kWh';");
+  h += F("document.getElementById('eMon').innerText=(d.eMonth||0).toFixed(1)+' kWh';");
   h += F("document.getElementById('eTot').innerText=d.eTotal.toFixed(1)+' kWh';");
+  h += F("if(d.curM>0&&d.curY>2020){document.getElementById('moTtl').innerText='NGAY ('+d.curY+'-'+(d.curM<10?'0'+d.curM:d.curM)+')';document.getElementById('yrTtl').innerText='THANG ('+d.curY+')';}");
   h += F("document.getElementById('svSt').textContent=d.ok?'GROWATT MIN 5000TL-X':'MAT KET NOI RS485';");
   h += F("document.getElementById('lnPv').setAttribute('class',pv>10?'flow-r':'');");
   h += F("document.getElementById('lnGrid').setAttribute('class',ac>10?'flow-r':'');");
@@ -437,7 +513,7 @@ void handleRoot() {
   h += F("document.getElementById('acInfo').innerText=d.vac.toFixed(1)+' V | '+d.iac.toFixed(1)+' A | '+d.fac.toFixed(2)+' Hz';");
   h += F("document.getElementById('stInfo').innerText=d.tempC.toFixed(1)+' C | Code: '+d.status+(d.ok?'':' (Mat ket noi)');");
   h += F("document.getElementById('staIp').innerText=d.staIp;document.getElementById('apIp').innerText=d.apIp;");
-  h += F("document.getElementById('msg').innerText=d.msg;renderChart(d.hist);");
+  h += F("document.getElementById('msg').innerText=d.msg;renderDChart(d.dHist,d.curD,d.curM,d.curY);renderMChart(d.mHist,d.curM,d.curY);");
   h += F("if(!initDone){document.getElementById('chkFull').checked=d.full;document.getElementById('chkMeter').checked=d.meter;document.getElementById('pctIn').value=d.pct;updW();initDone=true;}");
   h += F("});}");
   h += F("function saveCtrl(){let f=document.getElementById('chkFull').checked?1:0;let m=document.getElementById('chkMeter').checked?1:0;let p=document.getElementById('pctIn').value;updW();fetch('/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>{document.getElementById('msg').innerText=t.replace('\\n',' - ');alert(t);});}");
