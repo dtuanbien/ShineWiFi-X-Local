@@ -1,5 +1,6 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
+#include <ESP8266mDNS.h>
 #include <SoftwareSerial.h>
 #include <EEPROM.h>
 #include <time.h>
@@ -11,25 +12,13 @@ const char* WIFI_PASS = "76767676";
 const char* AP_SSID = "Growatt-Shine";
 const char* AP_PASS = "12345678";
 
-IPAddress local_IP(192, 168, 1, 15);
-IPAddress gateway(192, 168, 1, 1);
-IPAddress subnet(255, 255, 255, 0);
-IPAddress primaryDNS(8, 8, 8, 8);
-IPAddress secondaryDNS(1, 1, 1, 1);
-
-#define RS485_RX_PIN 2
-#define RS485_TX_PIN 0
-#define RS485_DE_RE_PIN -1 // Doi thanh chan GPIO neu dung MAX485 co DE/RE
-#define MODBUS_SLAVE_ID 1
-#define LED_RED 16
-
-SoftwareSerial rs485Serial(RS485_RX_PIN, RS485_TX_PIN);
+SoftwareSerial rs485Serial(2, 0);
 ESP8266WebServer server(80);
+
+#define LED_RED 16
 
 unsigned long lastPoll = 0;
 unsigned long lastSaveHist = 0;
-bool needSaveHist = false;
-uint8_t failStreak = 0;
 
 bool grwOk = false, prevGrwOk = false;
 uint16_t grwStatus = 0;
@@ -54,20 +43,9 @@ struct SavedData {
 
 SavedData store;
 
-void setRs485Tx(bool txEnable) {
-  if (RS485_DE_RE_PIN >= 0) {
-    digitalWrite(RS485_DE_RE_PIN, txEnable ? HIGH : LOW);
-    delayMicroseconds(200);
-  }
-}
-
-void commitStore(bool reinitSerial = false) {
+void commitStore() {
   EEPROM.put(0, store);
   EEPROM.commit();
-  if (reinitSerial) {
-    rs485Serial.begin(9600);
-    rs485Serial.listen();
-  }
 }
 
 void initStore() {
@@ -89,7 +67,7 @@ void initStore() {
     store.monthKwh10[0] = 31;
     store.lastTotal10 = 256204;
     store.monthStartTotal10 = 256173;
-    commitStore(false);
+    commitStore();
   }
   fullExport = (store.full == 1);
   useMeter = (store.meter == 1);
@@ -150,7 +128,7 @@ void updateDayAndMonth(float todayVal, float totalVal) {
 
   if (changed && (millis() - lastSaveHist >= 600000UL || lastSaveHist == 0)) {
     lastSaveHist = millis();
-    needSaveHist = true;
+    commitStore();
   }
 }
 
@@ -166,10 +144,8 @@ uint16_t modbusCRC(const uint8_t* buf, size_t len) {
   return crc;
 }
 
-bool mbReadOnce(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_t* outRegs) {
-  rs485Serial.listen();
+bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_t* outRegs) {
   while (rs485Serial.available()) rs485Serial.read();
-
   uint8_t req[8] = {
     id, func,
     (uint8_t)(startReg >> 8), (uint8_t)(startReg & 0xFF),
@@ -180,24 +156,20 @@ bool mbReadOnce(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uin
   req[6] = crc & 0xFF;
   req[7] = crc >> 8;
 
-  setRs485Tx(true);
   rs485Serial.write(req, 8);
   rs485Serial.flush();
-  delay(2);
-  setRs485Tx(false);
 
   uint8_t rx[260];
   size_t idx = 0;
   size_t expected = 5 + count * 2;
   unsigned long t0 = millis();
-  while (millis() - t0 < 850) {
+  while (millis() - t0 < 450) {
     while (rs485Serial.available() && idx < sizeof(rx)) {
       rx[idx++] = rs485Serial.read();
       t0 = millis();
     }
     if (idx >= expected) break;
-    server.handleClient();
-    yield();
+    delay(2);
   }
   if (idx < expected) return false;
   if (rx[0] != id || rx[1] != func || rx[2] != count * 2) return false;
@@ -210,16 +182,8 @@ bool mbReadOnce(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uin
   return true;
 }
 
-bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_t* outRegs) {
-  if (mbReadOnce(id, func, startReg, count, outRegs)) return true;
-  delay(80);
-  return mbReadOnce(id, func, startReg, count, outRegs);
-}
-
 bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
-  rs485Serial.listen();
   while (rs485Serial.available()) rs485Serial.read();
-
   uint8_t req[8] = {
     id, 0x06,
     (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
@@ -230,23 +194,18 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
   req[6] = crc & 0xFF;
   req[7] = crc >> 8;
 
-  setRs485Tx(true);
   rs485Serial.write(req, 8);
   rs485Serial.flush();
-  delay(2);
-  setRs485Tx(false);
 
   uint8_t rx[16];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (millis() - t0 < 850) {
+  while (millis() - t0 < 450) {
     while (rs485Serial.available() && idx < sizeof(rx)) {
       rx[idx++] = rs485Serial.read();
-      t0 = millis();
     }
     if (idx >= 8) break;
-    server.handleClient();
-    yield();
+    delay(2);
   }
   if (idx < 8) return false;
   uint16_t rCrc = rx[6] | (rx[7] << 8);
@@ -256,62 +215,58 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
 bool applySavedToGrowatt() {
   bool ok = true;
   if (useMeter) {
-    ok &= mbWriteSingle(MODBUS_SLAVE_ID, 122, fullExport ? 0 : 1);
-    delay(70);
-    ok &= mbWriteSingle(MODBUS_SLAVE_ID, 123, fullExport ? 1000 : (uint16_t)(limitPct * 10));
-    delay(70);
-    ok &= mbWriteSingle(MODBUS_SLAVE_ID, 3, 100);
+    ok &= mbWriteSingle(1, 122, fullExport ? 0 : 1);
+    delay(50);
+    ok &= mbWriteSingle(1, 123, fullExport ? 1000 : (uint16_t)(limitPct * 10));
+    delay(50);
+    ok &= mbWriteSingle(1, 3, 100);
   } else {
-    mbWriteSingle(MODBUS_SLAVE_ID, 122, 0);
-    delay(70);
-    ok &= mbWriteSingle(MODBUS_SLAVE_ID, 3, fullExport ? 100 : (uint16_t)limitPct);
+    mbWriteSingle(1, 122, 0);
+    delay(50);
+    ok &= mbWriteSingle(1, 3, fullExport ? 100 : (uint16_t)limitPct);
   }
   return ok;
 }
 
 void pollGrowatt() {
-  uint16_t r1[43] = {0};
-  uint16_t r2[14] = {0};
-  uint16_t rT[2] = {0};
-
-  if (mbRead(MODBUS_SLAVE_ID, 0x04, 0, 43, r1) && mbRead(MODBUS_SLAVE_ID, 0x04, 43, 14, r2)) {
-    failStreak = 0;
+  uint16_t r[65];
+  if (mbRead(1, 0x04, 0, 60, r)) {
     grwOk = true;
-    grwStatus = r1[0];
+    grwStatus = r[0];
 
-    uint32_t pvRaw = ((uint32_t)r1[1] << 16) | r1[2];
+    uint32_t pvRaw = ((uint32_t)r[1] << 16) | r[2];
     pvW = pvRaw * 0.1f;
-    vpv1 = r1[3] * 0.1f;
-    ipv1 = r1[4] * 0.1f;
-    uint32_t pv1Raw = ((uint32_t)r1[5] << 16) | r1[6];
+    vpv1 = r[3] * 0.1f;
+    ipv1 = r[4] * 0.1f;
+    uint32_t pv1Raw = ((uint32_t)r[5] << 16) | r[6];
     pv1W = (pv1Raw > 0) ? (pv1Raw * 0.1f) : (vpv1 * ipv1);
 
-    vpv2 = r1[7] * 0.1f;
-    ipv2 = r1[8] * 0.1f;
-    uint32_t pv2Raw = ((uint32_t)r1[9] << 16) | r1[10];
+    vpv2 = r[7] * 0.1f;
+    ipv2 = r[8] * 0.1f;
+    uint32_t pv2Raw = ((uint32_t)r[9] << 16) | r[10];
     pv2W = (pv2Raw > 0) ? (pv2Raw * 0.1f) : (vpv2 * ipv2);
 
-    uint32_t acRaw = ((uint32_t)r1[35] << 16) | r1[36];
-    fac = r1[37] * 0.01f;
-    vac = r1[38] * 0.1f;
-    iac = r1[39] * 0.1f;
-    uint32_t pacL1 = ((uint32_t)r1[40] << 16) | r1[41];
+    uint32_t acRaw = ((uint32_t)r[35] << 16) | r[36];
+    fac = r[37] * 0.01f;
+    vac = r[38] * 0.1f;
+    iac = r[39] * 0.1f;
+    uint32_t pacL1 = ((uint32_t)r[40] << 16) | r[41];
     if (acRaw > 0) acW = acRaw * 0.1f;
     else if (pacL1 > 0) acW = pacL1 * 0.1f;
     else acW = vac * iac;
 
-    uint32_t dayRaw = ((uint32_t)r2[10] << 16) | r2[11];
-    uint32_t totRaw = ((uint32_t)r2[12] << 16) | r2[13];
+    uint32_t dayRaw = ((uint32_t)r[53] << 16) | r[54];
+    uint32_t totRaw = ((uint32_t)r[55] << 16) | r[56];
     eToday = dayRaw * 0.1f;
     eTotal = totRaw * 0.1f;
 
-    delay(50);
-    if (mbRead(MODBUS_SLAVE_ID, 0x04, 93, 2, rT)) tempC = rT[0] * 0.1f;
+    delay(30);
+    if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
     updateDayAndMonth(eToday, eTotal);
 
     if (!prevGrwOk) {
-      delay(80);
+      delay(50);
       if (applySavedToGrowatt()) {
         diagMsg = "Tu dong nap lai cau hinh da luu";
       }
@@ -319,14 +274,8 @@ void pollGrowatt() {
     prevGrwOk = true;
     return;
   }
-
-  failStreak++;
-  if (failStreak >= 3) {
-    grwOk = false;
-    prevGrwOk = false;
-    rs485Serial.begin(9600);
-    rs485Serial.listen();
-  }
+  grwOk = false;
+  prevGrwOk = false;
 }
 
 void handleStatus() {
@@ -394,7 +343,7 @@ void handleControl() {
   store.full = fullExport ? 1 : 0;
   store.meter = useMeter ? 1 : 0;
   store.pct = (uint8_t)limitPct;
-  commitStore(true);
+  commitStore();
 
   bool ok = applySavedToGrowatt();
 
@@ -559,25 +508,25 @@ void handleRoot() {
 void setup() {
   pinMode(LED_RED, OUTPUT);
   digitalWrite(LED_RED, LOW);
-  if (RS485_DE_RE_PIN >= 0) {
-    pinMode(RS485_DE_RE_PIN, OUTPUT);
-    digitalWrite(RS485_DE_RE_PIN, LOW);
-  }
 
   initStore();
   rs485Serial.begin(9600);
-  rs485Serial.listen();
   delay(200);
 
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
   WiFi.hostname("growatt");
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  IPAddress local_IP(192, 168, 1, 15);
+  IPAddress gateway(192, 168, 1, 1);
+  IPAddress subnet(255, 255, 255, 0);
+  IPAddress primaryDNS(8, 8, 8, 8);
+  IPAddress secondaryDNS(1, 1, 1, 1);
   WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
 
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) {
     delay(250);
   }
 
@@ -586,6 +535,8 @@ void setup() {
   if (WiFi.status() == WL_CONNECTED) {
     digitalWrite(LED_RED, HIGH);
   }
+
+  MDNS.begin("growatt");
 
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
@@ -612,13 +563,10 @@ void setup() {
 }
 
 void loop() {
+  MDNS.update();
   server.handleClient();
-  if (millis() - lastPoll >= 3000) {
+  if (millis() - lastPoll >= 2000) {
     lastPoll = millis();
     pollGrowatt();
-  }
-  if (needSaveHist && millis() - lastPoll >= 600) {
-    needSaveHist = false;
-    commitStore(true);
   }
 }
