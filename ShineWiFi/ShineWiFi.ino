@@ -1,6 +1,5 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
-#include <ESP8266mDNS.h>
 #include <SoftwareSerial.h>
 #include <EEPROM.h>
 #include <time.h>
@@ -25,6 +24,7 @@ ESP8266WebServer server(80);
 
 unsigned long lastPoll = 0;
 unsigned long lastSaveHist = 0;
+bool needSaveHist = false;
 
 bool grwOk = false, prevGrwOk = false;
 uint16_t grwStatus = 0;
@@ -34,7 +34,6 @@ bool fullExport = false, useMeter = true;
 int limitPct = 10;
 String diagMsg = "San sang";
 
-// Cau truc chot co dinh (0xAA): nap code cac lan sau khong bao gio mat du lieu
 struct SavedData {
   uint8_t magic;
   uint8_t full;
@@ -42,17 +41,20 @@ struct SavedData {
   uint8_t pct;
   uint8_t savedMonth;
   uint16_t savedYear;
-  uint32_t monthStartTotal10; // Moc eTotal dau thang (nhan 10)
-  uint32_t lastTotal10;       // Tong san luong cuoi cung luu cho ban dem
-  uint16_t dayKwh10[31];      // San luong tung ngay 1..31 trong thang (nhan 10)
-  uint16_t monthKwh10[12];    // San luong tung thang T1..T12 trong nam (nhan 10)
+  uint32_t monthStartTotal10;
+  uint32_t lastTotal10;
+  uint16_t dayKwh10[31];
+  uint16_t monthKwh10[12];
 };
 
 SavedData store;
 
 void commitStore() {
+  noInterrupts();
   EEPROM.put(0, store);
   EEPROM.commit();
+  interrupts();
+  rs485Serial.begin(9600);
 }
 
 void initStore() {
@@ -70,11 +72,12 @@ void initStore() {
     store.pct = oldPct;
     store.savedMonth = 1;
     store.savedYear = 2027;
-    store.dayKwh10[0] = 31;            // 3.1 kWh ngay 01/01/2027
-    store.monthKwh10[0] = 31;          // 3.1 kWh thang 01/2027
-    store.lastTotal10 = 256204;        // 25620.4 kWh tong san luong
-    store.monthStartTotal10 = 256173;  // Moc dau thang = 25620.4 - 3.1
-    commitStore();
+    store.dayKwh10[0] = 31;
+    store.monthKwh10[0] = 31;
+    store.lastTotal10 = 256204;
+    store.monthStartTotal10 = 256173;
+    EEPROM.put(0, store);
+    EEPROM.commit();
   }
   fullExport = (store.full == 1);
   useMeter = (store.meter == 1);
@@ -90,8 +93,8 @@ void updateDayAndMonth(float todayVal, float totalVal) {
   if (now < 1700000000) return;
 
   struct tm* ti = localtime(&now);
-  uint8_t d = ti->tm_mday;        // 1..31
-  uint8_t m = ti->tm_mon + 1;     // 1..12
+  uint8_t d = ti->tm_mday;
+  uint8_t m = ti->tm_mon + 1;
   uint16_t y = ti->tm_year + 1900;
 
   if (d < 1 || d > 31 || m < 1 || m > 12) return;
@@ -135,7 +138,7 @@ void updateDayAndMonth(float todayVal, float totalVal) {
 
   if (changed && (millis() - lastSaveHist >= 600000UL || lastSaveHist == 0)) {
     lastSaveHist = millis();
-    commitStore();
+    needSaveHist = true; // Chi danh dau luu, khong ghi Flash truc tiep tai day
   }
 }
 
@@ -152,7 +155,9 @@ uint16_t modbusCRC(const uint8_t* buf, size_t len) {
 }
 
 bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_t* outRegs) {
+  rs485Serial.listen();
   while (rs485Serial.available()) rs485Serial.read();
+
   uint8_t req[8] = {
     id, func,
     (uint8_t)(startReg >> 8), (uint8_t)(startReg & 0xFF),
@@ -170,13 +175,13 @@ bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_
   size_t idx = 0;
   size_t expected = 5 + count * 2;
   unsigned long t0 = millis();
-  while (millis() - t0 < 450) {
+  while (millis() - t0 < 650) {
     while (rs485Serial.available() && idx < sizeof(rx)) {
       rx[idx++] = rs485Serial.read();
       t0 = millis();
     }
     if (idx >= expected) break;
-    delay(2);
+    yield();
   }
   if (idx < expected) return false;
   if (rx[0] != id || rx[1] != func || rx[2] != count * 2) return false;
@@ -190,7 +195,9 @@ bool mbRead(uint8_t id, uint8_t func, uint16_t startReg, uint16_t count, uint16_
 }
 
 bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
+  rs485Serial.listen();
   while (rs485Serial.available()) rs485Serial.read();
+
   uint8_t req[8] = {
     id, 0x06,
     (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
@@ -207,12 +214,13 @@ bool mbWriteSingle(uint8_t id, uint16_t reg, uint16_t val) {
   uint8_t rx[16];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (millis() - t0 < 450) {
+  while (millis() - t0 < 650) {
     while (rs485Serial.available() && idx < sizeof(rx)) {
       rx[idx++] = rs485Serial.read();
+      t0 = millis();
     }
     if (idx >= 8) break;
-    delay(2);
+    yield();
   }
   if (idx < 8) return false;
   uint16_t rCrc = rx[6] | (rx[7] << 8);
@@ -223,21 +231,21 @@ bool applySavedToGrowatt() {
   bool ok = true;
   if (useMeter) {
     ok &= mbWriteSingle(1, 122, fullExport ? 0 : 1);
-    delay(50);
+    delay(60);
     ok &= mbWriteSingle(1, 123, fullExport ? 1000 : (uint16_t)(limitPct * 10));
-    delay(50);
+    delay(60);
     ok &= mbWriteSingle(1, 3, 100);
   } else {
     mbWriteSingle(1, 122, 0);
-    delay(50);
+    delay(60);
     ok &= mbWriteSingle(1, 3, fullExport ? 100 : (uint16_t)limitPct);
   }
   return ok;
 }
 
 void pollGrowatt() {
-  uint16_t r[65];
-  if (mbRead(1, 0x04, 0, 60, r)) {
+  uint16_t r[60];
+  if (mbRead(1, 0x04, 0, 57, r)) {
     grwOk = true;
     grwStatus = r[0];
 
@@ -267,13 +275,13 @@ void pollGrowatt() {
     eToday = dayRaw * 0.1f;
     eTotal = totRaw * 0.1f;
 
-    delay(30);
+    delay(40);
     if (mbRead(1, 0x04, 93, 2, r)) tempC = r[0] * 0.1f;
 
     updateDayAndMonth(eToday, eTotal);
 
     if (!prevGrwOk) {
-      delay(50);
+      delay(60);
       if (applySavedToGrowatt()) {
         diagMsg = "Tu dong nap lai cau hinh da luu";
       }
@@ -538,8 +546,6 @@ void setup() {
     digitalWrite(LED_RED, HIGH);
   }
 
-  MDNS.begin("growatt");
-
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
   server.on("/api/ctrl", handleControl);
@@ -565,10 +571,13 @@ void setup() {
 }
 
 void loop() {
-  MDNS.update();
   server.handleClient();
   if (millis() - lastPoll >= 2000) {
     lastPoll = millis();
     pollGrowatt();
+  }
+  if (needSaveHist && millis() - lastPoll >= 600) {
+    needSaveHist = false;
+    commitStore();
   }
 }
